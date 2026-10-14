@@ -29,10 +29,11 @@ $ python skills/secret-scanner/engine.py .
 Summary: critical=1, high=1
 ```
 
-**Novedades en 1.3.0:** una GitHub Action,
-`uses: NovaCode37/claude-security-skills@v1`, y salida SARIF, así que los
-hallazgos de secret-scanner y sast-lite aparecen en la pestaña Security y en la
-línea exacta del diff del pull request. Detalles en el [changelog](CHANGELOG.md).
+**Novedades en 1.4.0:** dependency-check lee `go.mod`, incluidas las
+dependencias indirectas, y detecta versiones preliminares vulnerables;
+sast-lite señala llamadas HTTP sin timeout que pueden quedarse colgadas. La
+GitHub Action de la 1.3.0, `uses: NovaCode37/claude-security-skills@v1`, lo
+incorpora todo. Detalles en el [changelog](CHANGELOG.md).
 
 ## Las habilidades
 
@@ -181,7 +182,7 @@ pip install pytest
 pytest skills/ -q
 ```
 
-241 pruebas, todas offline, en menos de un segundo.
+346 pruebas, todas offline, en menos de un segundo.
 
 ## Cómo está construido
 

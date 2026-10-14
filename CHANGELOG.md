@@ -6,6 +6,24 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.4.0] — 2026-10-14
+
+Contributor work from Hacktoberfest. Names are on the pull requests.
+
+### Added
+- **`dependency-check` reads `go.mod`.** Both `require (...)` blocks and single-line `require` directives, Go pseudo-versions included, and directory scans pick the file up. The OSV online check covers Go modules too (#73).
+- **`sast-lite` flags HTTP calls that can hang forever:** `py.request-no-timeout` (CWE-400, medium) reports `requests` calls, including sessions and aliased imports, made without a `timeout` or with `timeout=None` (#60, #68), and the same for `urllib.request.urlopen` and explicit `timeout=None` in `httpx` requests and clients (#69, #71).
+
+### Changed
+- **Indirect Go dependencies are reported.** `// indirect` requirements were dropped, so a vulnerable module pulled in by another dependency went unseen. They are parsed now, and a finding on one says so and suggests upgrading the dependency that pulls it in or overriding the version with an explicit `require` (#76, #77).
+
+### Fixed
+- **`dependency-check` missed prerelease versions.** `1.2.3rc1` did not match `<1.2.3`, so a release candidate older than the fix passed as clean. Release numbers are compared first, then the prerelease marker, for PEP 440, SemVer and Go pseudo-versions (#74, #75).
+- **`secret-scanner` reported one secret twice** when a specific rule and the generic one matched the same value on the same line. The generic duplicate is dropped; different secrets on one line are still both reported (#66, #67).
+- The Claude Code plugin manifest still said `1.1.0`; it now carries the release version.
+
+---
+
 ## [1.3.0] — 2026-10-02
 
 ### Added
