@@ -102,9 +102,14 @@ def main() -> int:
             worst = 2
             continue
         try:
-            data = json.loads(res.stdout or "[]")
-        except json.JSONDecodeError:
-            data = []
+            data = json.loads(res.stdout)
+            if not isinstance(data, (dict, list)):
+                raise ValueError("Expected an object or array")
+        except ValueError:
+            print(f"::error::{name} returned an invalid JSON report.", file=sys.stderr)
+            rows.append((name, 0, "error"))
+            worst = 2
+            continue
         items = _items(data)
         total += len(items)
         rows.append((name, len(items), "findings" if res.returncode == 1 else "clean"))
