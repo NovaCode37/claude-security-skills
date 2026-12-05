@@ -6,6 +6,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.4.1] — 2026-12-05
+
+### Fixed
+- **`dependency-check` rejects unsupported manifests.** A `Cargo.toml` or lockfile was parsed as requirements.txt, so TOML keys became fake unpinned dependencies and failed the run. Unsupported files now exit with code 2 and list the supported formats. Help and missing-manifest messages name `requirements.txt`, `pyproject.toml`, `package.json` and `go.mod` (#78).
+- **The GitHub Action fails when an engine returns an invalid JSON report.** Empty, malformed and scalar output were treated as an empty result. They now produce an error and exit code 2 instead of a misleading clean summary. Valid clean reports still pass, and findings still fail the step.
+
+---
+
 ## [1.4.0] — 2026-10-14
 
 Contributor work from Hacktoberfest. Names are on the pull requests.

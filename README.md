@@ -28,10 +28,9 @@ $ python skills/secret-scanner/engine.py .
 Summary: critical=1, high=1
 ```
 
-**New in 1.4.0:** dependency-check reads `go.mod`, including indirect
-requirements, and catches vulnerable prerelease versions; sast-lite flags HTTP
-calls that can hang forever without a timeout. The GitHub Action from 1.3.0,
-`uses: NovaCode37/claude-security-skills@v1`, picks all of this up. See the
+**Fixed in 1.4.1:** dependency-check rejects unsupported manifests instead of
+reporting fake dependencies. The GitHub Action reports an error when an engine
+returns invalid JSON instead of treating it as a clean scan. Details in the
 [changelog](CHANGELOG.md).
 
 ## The skills
@@ -155,7 +154,7 @@ swallow it. `secret-scanner` and `sast-lite` produce SARIF today. The
 SARIF from `secret-scanner` never contains the secret or the line it sits
 on, only the file, line and column, because the file is uploaded to GitHub.
 
-Pin `@v1` to follow compatible releases, or a full tag such as `@v1.4.0`
+Pin `@v1` to follow compatible releases, or a full tag such as `@v1.4.1`
 or a commit SHA to stay put.
 
 Without the action, the engines are the same files Claude runs, so a
@@ -218,7 +217,7 @@ pip install pytest
 pytest skills/ -q
 ```
 
-346 tests, all offline, run in under a second.
+371 tests, all offline.
 
 ## Design principles
 

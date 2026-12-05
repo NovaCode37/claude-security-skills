@@ -29,11 +29,10 @@ $ python skills/secret-scanner/engine.py .
 Summary: critical=1, high=1
 ```
 
-**Novedades en 1.4.0:** dependency-check lee `go.mod`, incluidas las
-dependencias indirectas, y detecta versiones preliminares vulnerables;
-sast-lite señala llamadas HTTP sin timeout que pueden quedarse colgadas. La
-GitHub Action de la 1.3.0, `uses: NovaCode37/claude-security-skills@v1`, lo
-incorpora todo. Detalles en el [changelog](CHANGELOG.md).
+**Corregido en 1.4.1:** dependency-check rechaza los manifiestos no compatibles
+en vez de inventar dependencias. La GitHub Action informa de un error cuando
+un motor devuelve JSON no válido, en lugar de tratarlo como un análisis sin
+hallazgos. Detalles en el [changelog](CHANGELOG.md).
 
 ## Las habilidades
 
@@ -182,7 +181,7 @@ pip install pytest
 pytest skills/ -q
 ```
 
-346 pruebas, todas offline, en menos de un segundo.
+371 pruebas, todas offline.
 
 ## Cómo está construido
 
