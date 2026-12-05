@@ -39,6 +39,10 @@ python skills/secret-scanner/engine.py src/ --min-entropy 3.0
 
 # Include test directories (skipped by default)
 python skills/secret-scanner/engine.py . --include-tests
+
+# Leave out paths on purpose (repeatable; fnmatch against the path relative
+# to the scan root). Excluded directories are not walked at all.
+python skills/secret-scanner/engine.py . --exclude 'tests/fixtures/*' --exclude '**/generated/*'
 ```
 
 **Exit codes:** `0` clean · `1` findings present · `2` usage error.

@@ -9,9 +9,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 ENGINES = {
     "secret-scanner": {"script": "skills/secret-scanner/engine.py", "multi": True,
-                       "min_severity": False, "sarif": True},
+                       "min_severity": False, "sarif": True, "exclude": True},
     "sast-lite": {"script": "skills/sast-lite/analyzer.py", "multi": True,
-                  "min_severity": True, "sarif": True},
+                  "min_severity": True, "sarif": True, "exclude": True},
     "dependency-check": {"script": "skills/dependency-check/checker.py", "multi": False,
                          "min_severity": True, "sarif": False},
     "dockerfile-scan": {"script": "skills/dockerfile-scan/scanner.py", "multi": False,
@@ -41,13 +41,25 @@ def _write_summary(text: str) -> None:
         print(text)
 
 
-def _command(name: str, spec: dict, paths: list[str], fmt: str, min_sev: str) -> list[str]:
+def _command(name: str, spec: dict, paths: list[str], fmt: str, min_sev: str,
+             excludes: list[str] = []) -> list[str]:
     cmd = [sys.executable, os.path.join(ROOT, spec["script"])]
     cmd += paths if spec["multi"] else paths[:1]
     cmd.append(fmt)
     if spec["min_severity"] and min_sev:
         cmd += ["--min-severity", min_sev]
+    if spec.get("exclude"):
+        for pattern in excludes:
+            cmd += ["--exclude", pattern]
     return cmd
+
+
+def _excludes(raw: str) -> list[str]:
+    """Split the exclude input on newlines and commas, dropping blanks."""
+    out = []
+    for line in raw.splitlines():
+        out += [p.strip() for p in line.split(",") if p.strip()]
+    return out
 
 
 def _location(item: dict) -> str:
@@ -83,6 +95,7 @@ def main() -> int:
     if min_sev not in SEVERITIES:
         print(f"::error::min-severity must be one of {', '.join(SEVERITIES)}", file=sys.stderr)
         return 2
+    excludes = _excludes(os.environ.get("INPUT_EXCLUDE", ""))
     want_sarif = _env("INPUT_SARIF", "true").lower() in ("1", "true", "yes")
     sarif_dir = _env("SARIF_DIR") or os.path.join(os.environ.get("RUNNER_TEMP", "."), "claude-security-skills-sarif")
 
@@ -93,7 +106,7 @@ def main() -> int:
 
     for name in requested:
         spec = ENGINES[name]
-        res = subprocess.run(_command(name, spec, paths, "--json", min_sev),
+        res = subprocess.run(_command(name, spec, paths, "--json", min_sev, excludes),
                              capture_output=True, text=True, encoding="utf-8")
         if res.returncode not in (0, 1):
             rows.append((name, 0, "error"))
@@ -126,7 +139,7 @@ def main() -> int:
 
         if want_sarif and spec["sarif"]:
             os.makedirs(sarif_dir, exist_ok=True)
-            sres = subprocess.run(_command(name, spec, paths, "--sarif", min_sev),
+            sres = subprocess.run(_command(name, spec, paths, "--sarif", min_sev, excludes),
                                   capture_output=True, text=True, encoding="utf-8")
             if sres.returncode in (0, 1) and sres.stdout.strip():
                 with open(os.path.join(sarif_dir, f"{name}.sarif"), "w", encoding="utf-8") as fh:

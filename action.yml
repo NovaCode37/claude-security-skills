@@ -15,6 +15,10 @@ inputs:
     description: Path to scan, relative to the workspace. Space-separated for several.
     required: false
     default: .
+  exclude:
+    description: Paths to leave out of secret-scanner and sast-lite, one pattern per line or comma-separated. Matched with fnmatch against the path relative to each scanned path, e.g. tests/fixtures/* or **/generated/*.
+    required: false
+    default: ""
   min-severity:
     description: Report findings at or above this severity (critical, high, medium, low, info). Applies to sast-lite and dependency-check.
     required: false
@@ -41,5 +45,6 @@ runs:
         INPUT_SKILLS: ${{ inputs.skills }}
         INPUT_PATH: ${{ inputs.path }}
         INPUT_MIN_SEVERITY: ${{ inputs.min-severity }}
+        INPUT_EXCLUDE: ${{ inputs.exclude }}
         INPUT_SARIF: ${{ inputs.sarif }}
       run: python3 "$GITHUB_ACTION_PATH/action/run.py"

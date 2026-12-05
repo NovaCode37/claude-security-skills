@@ -144,6 +144,7 @@ jobs:
 |---|---|---|
 | `skills` | `secret-scanner,sast-lite` | Any of `secret-scanner`, `sast-lite`, `dependency-check`, `dockerfile-scan` |
 | `path` | `.` | What to scan; space-separated for several paths |
+| `exclude` | empty | Paths to leave out of `secret-scanner` and `sast-lite`, one pattern per line or comma-separated (fnmatch, relative to the scanned path, e.g. `tests/fixtures/*`) |
 | `min-severity` | `info` | Applies to `sast-lite` and `dependency-check` |
 | `sarif` | `true` | Write SARIF for the engines that support it |
 

@@ -46,3 +46,31 @@ def test_valid_clean_engine_report_passes(monkeypatch, capsys, payload):
     assert runner.main() == 0
     assert capsys.readouterr().err == ""
     assert "| sast-lite | 0 | clean |" in summaries[0]
+
+
+def test_exclude_input_is_passed_to_engines(monkeypatch, tmp_path):
+    runner = load_runner()
+    monkeypatch.setenv("INPUT_SKILLS", "secret-scanner,dockerfile-scan")
+    monkeypatch.setenv("INPUT_SARIF", "false")
+    monkeypatch.setenv("INPUT_MIN_SEVERITY", "info")
+    monkeypatch.setenv("INPUT_EXCLUDE", "tests/fixtures/*\n**/generated/*, docs/*\n")
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return SimpleNamespace(returncode=0, stdout="[]", stderr="")
+
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(runner, "_write_summary", lambda *a: None)
+    monkeypatch.setattr(runner, "_write_output", lambda *a: None)
+    assert runner.main() == 0
+
+    def patterns(cmd):
+        return [cmd[i + 1] for i, a in enumerate(cmd) if a == "--exclude"]
+
+    assert len(calls) == 2
+    secrets_cmd, dockerfile_cmd = calls
+    assert "secret-scanner" in secrets_cmd[1]
+    assert patterns(secrets_cmd) == ["tests/fixtures/*", "**/generated/*", "docs/*"]
+    # dockerfile-scan has no exclude support, so it gets no --exclude flags.
+    assert patterns(dockerfile_cmd) == []
