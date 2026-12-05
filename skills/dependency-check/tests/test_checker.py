@@ -343,6 +343,34 @@ def test_cli_no_manifest(tmp_path):
     assert checker.main([str(tmp_path)]) == 2
 
 
+@pytest.mark.parametrize("name", ["Cargo.toml", "poetry.lock", "README.md"])
+@pytest.mark.parametrize("output_args", [[], ["--json"]])
+def test_cli_rejects_unsupported_manifest(tmp_path, capsys, name, output_args):
+    manifest = tmp_path / name
+    manifest.write_text('[package]\nname = "example"\nversion = "1.0.0"\n')
+    assert checker.main([str(manifest), *output_args]) == 2
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert name in output.err
+    for supported in ("requirements.txt", "pyproject.toml", "package.json", "go.mod"):
+        assert supported in output.err
+
+
+def test_parse_file_rejects_unsupported_manifest(tmp_path):
+    manifest = tmp_path / "Cargo.toml"
+    manifest.write_text('[package]\nname = "example"\n')
+    with pytest.raises(ValueError, match="unsupported dependency manifest"):
+        checker.parse_file(str(manifest))
+
+
+def test_cli_no_manifest_lists_supported_files(tmp_path, capsys):
+    assert checker.main([str(tmp_path)]) == 2
+    output = capsys.readouterr()
+    assert output.out == ""
+    for supported in ("requirements.txt", "pyproject.toml", "package.json", "go.mod"):
+        assert supported in output.err
+
+
 def test_cli_json(tmp_path, capsys):
     f = tmp_path / "requirements.txt"
     f.write_text("flask==0.12.2\n")

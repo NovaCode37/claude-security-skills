@@ -331,17 +331,20 @@ def filter_by_severity(findings: list[Finding],
     return [f for f in findings if SEV_RANK.get(f.severity, 3) <= threshold]
 
 def parse_file(path: str) -> list[Dep]:
+    base = os.path.basename(path).lower()
+    if base not in ("package.json", "pyproject.toml", "go.mod") and not (
+            base.endswith(".txt") or "requirements" in base):
+        raise ValueError(
+            f"unsupported dependency manifest: {path}. Supported: "
+            "requirements.txt, pyproject.toml, package.json, go.mod")
     with open(path, "r", encoding="utf-8", errors="ignore") as fh:
         text = fh.read()
-    base = os.path.basename(path).lower()
     if base == "package.json":
         return parse_package_json(text)
     if base == "pyproject.toml":
         return parse_pyproject_toml(text)
     if base == "go.mod":
         return parse_go_mod(text)
-    if base.endswith(".txt") or "requirements" in base:
-        return parse_requirements(text)
     return parse_requirements(text)
 
 def discover(path: str) -> list[str]:
@@ -377,7 +380,8 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
         prog="dependency-check",
         description="Check dependencies for known vulns and risky pinning.")
-    p.add_argument("path", help="requirements.txt, package.json, or a directory")
+    p.add_argument("path", help="requirements.txt, pyproject.toml, package.json, "
+                   "go.mod, or a directory")
     p.add_argument("--online", action="store_true",
                    help="also query the OSV.dev advisory API (network)")
     p.add_argument("--no-unpinned", action="store_true",
@@ -392,12 +396,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: path not found: {args.path}", file=sys.stderr)
         return 2
 
-    result = run(args.path, online=args.online,
-                 show_unpinned=not args.no_unpinned,
-                 min_severity=args.min_severity)
+    try:
+        result = run(args.path, online=args.online,
+                     show_unpinned=not args.no_unpinned,
+                     min_severity=args.min_severity)
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
     if not result["files"]:
-        print("error: no requirements.txt or package.json found.",
+        print("error: no requirements.txt, pyproject.toml, package.json or go.mod found.",
               file=sys.stderr)
         return 2
 
