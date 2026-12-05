@@ -184,6 +184,77 @@ def discover(path: str) -> list:
     return sorted(found)
 
 
+INFORMATION_URI = "https://github.com/NovaCode37/claude-security-skills"
+
+SARIF_LEVEL = {"critical": "error", "high": "error", "medium": "warning",
+               "low": "warning", "info": "note"}
+
+SECURITY_SEVERITY = {"critical": "9.5", "high": "8.0", "medium": "5.5",
+                     "low": "3.0"}
+
+RULE_TITLES = {
+    "docker-no-tag": "Base image without an explicit tag",
+    "docker-latest-tag": "Base image uses the latest tag",
+    "docker-hardcoded-secret": "Hardcoded secret in ENV or ARG",
+    "docker-remote-exec": "Remote script piped into a shell",
+    "docker-chmod-777": "World-writable permissions",
+    "docker-sudo": "sudo used during the build",
+    "docker-add-remote": "ADD fetches a remote URL",
+    "docker-root-user": "Container runs as root",
+}
+
+
+def _sarif_uri(path: str) -> str:
+    if os.path.isabs(path):
+        try:
+            path = os.path.relpath(path)
+        except ValueError:
+            pass
+    path = path.replace(os.sep, "/")
+    while path.startswith("./"):
+        path = path[2:]
+    return path
+
+
+def to_sarif(blocks: list) -> dict:
+    """Build a SARIF 2.1.0 log from (path, findings) pairs."""
+    rules: list[dict] = []
+    index: dict[str, int] = {}
+    results: list[dict] = []
+    for path, findings in blocks:
+        for f in findings:
+            if f.id not in index:
+                index[f.id] = len(rules)
+                properties: dict = {"tags": ["security"]}
+                if f.severity in SECURITY_SEVERITY:
+                    properties["security-severity"] = SECURITY_SEVERITY[f.severity]
+                rules.append({
+                    "id": f.id,
+                    "shortDescription": {"text": RULE_TITLES.get(f.id, f.id)},
+                    "properties": properties,
+                })
+            results.append({
+                "ruleId": f.id,
+                "ruleIndex": index[f.id],
+                "level": SARIF_LEVEL.get(f.severity, "warning"),
+                "message": {"text": f.message},
+                "locations": [{"physicalLocation": {
+                    "artifactLocation": {"uri": _sarif_uri(path)},
+                    "region": {"startLine": max(f.line, 1)},
+                }}],
+            })
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {"name": "dockerfile-scan",
+                                "informationUri": INFORMATION_URI,
+                                "rules": rules}},
+            "results": results,
+        }],
+    }
+
+
 def render(path: str, findings: list) -> str:
     if not findings:
         return f"[dockerfile-scan] {path}: no issues found. [OK]"
@@ -206,7 +277,10 @@ def main(argv: list | None = None) -> int:
         prog="dockerfile-scan",
         description="Scan Dockerfiles for insecure build patterns.")
     p.add_argument("path", help="a Dockerfile or a directory to search")
-    p.add_argument("--json", action="store_true", help="emit JSON")
+    fmt = p.add_mutually_exclusive_group()
+    fmt.add_argument("--json", action="store_true", help="emit JSON")
+    fmt.add_argument("--sarif", action="store_true",
+                     help="emit SARIF 2.1.0 for GitHub code scanning")
     args = p.parse_args(argv)
 
     if not os.path.exists(args.path):
@@ -230,7 +304,9 @@ def main(argv: list | None = None) -> int:
         all_findings.extend(findings)
         blocks.append((f, findings))
 
-    if args.json:
+    if args.sarif:
+        print(json.dumps(to_sarif(blocks), indent=2))
+    elif args.json:
         print(json.dumps(
             [{"file": f, **fi.to_dict()} for f, fs in blocks for fi in fs],
             indent=2))

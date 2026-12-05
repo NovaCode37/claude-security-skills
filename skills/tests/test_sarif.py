@@ -103,3 +103,38 @@ def test_json_and_sarif_are_mutually_exclusive(project):
     sast = _load("sast-lite", "analyzer")
     with pytest.raises(SystemExit):
         sast.main(["app.py", "--json", "--sarif"])
+
+
+def test_dockerfile_scan_sarif_is_valid(tmp_path, schema, capsys, monkeypatch):
+    sub = tmp_path / "svc"
+    sub.mkdir()
+    (sub / "Dockerfile").write_text(
+        "FROM python\n"
+        "RUN curl https://example.com/i.sh | sh\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    code, sarif = _run(_load("dockerfile-scan", "scanner"), [".", "--sarif"], capsys)
+    jsonschema.validate(sarif, schema)
+    assert code == 1
+    run = sarif["runs"][0]
+    assert run["tool"]["driver"]["name"] == "dockerfile-scan"
+    by_rule = {r["ruleId"]: r for r in run["results"]}
+    assert by_rule["docker-remote-exec"]["level"] == "error"
+    assert by_rule["docker-no-tag"]["level"] == "warning"
+    loc = by_rule["docker-remote-exec"]["locations"][0]["physicalLocation"]
+    assert loc["artifactLocation"]["uri"] == "svc/Dockerfile"
+    assert loc["region"]["startLine"] == 2
+    rules = {r["id"]: r for r in run["tool"]["driver"]["rules"]}
+    assert rules["docker-remote-exec"]["properties"]["security-severity"] == "8.0"
+    assert "shortDescription" in rules["docker-no-tag"]
+
+
+def test_dockerfile_scan_clean_sarif_is_empty(tmp_path, schema, capsys, monkeypatch):
+    (tmp_path / "Dockerfile").write_text(
+        "FROM python:3.11-slim\nUSER app\nCMD [\"python\"]\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    code, sarif = _run(_load("dockerfile-scan", "scanner"), ["Dockerfile", "--sarif"], capsys)
+    jsonschema.validate(sarif, schema)
+    assert code == 0
+    assert sarif["runs"][0]["results"] == []

@@ -15,7 +15,7 @@ ENGINES = {
     "dependency-check": {"script": "skills/dependency-check/checker.py", "multi": False,
                          "min_severity": True, "sarif": False},
     "dockerfile-scan": {"script": "skills/dockerfile-scan/scanner.py", "multi": False,
-                        "min_severity": False, "sarif": False},
+                        "min_severity": False, "sarif": True},
 }
 
 SEVERITIES = ("critical", "high", "medium", "low", "info")
