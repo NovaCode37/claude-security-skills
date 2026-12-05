@@ -306,3 +306,51 @@ def test_httpx_explicitly_disabled_timeout_flagged(call):
 ])
 def test_httpx_defaults_finite_timeout_and_skips_unknown_kwargs(call):
     assert "py.request-no-timeout" not in ids(f"import httpx\n{call}")
+
+
+def test_from_import_and_with_session_requests_flagged():
+    src = (
+        "from requests import get, post as send\n"
+        "import requests\n"
+        "import httpx\n"
+        "get(url)\n"
+        "send(url, data=payload)\n"
+        "with requests.Session() as s:\n"
+        "    s.get(url)\n"
+        "with httpx.Client(timeout=None) as c:\n"
+        "    c.get(url, timeout=None)\n"
+    )
+    flagged = [i.line for i in analyzer.analyze_source(src) if i.rule_id == "py.request-no-timeout"]
+    assert flagged == [4, 5, 7, 8, 9], f"expected lines [4, 5, 7, 8, 9] flagged, got {flagged}"
+
+    safe = (
+        "from requests import get, post as send\n"
+        "import requests\n"
+        "get(url, timeout=5)\n"
+        "send(url, data=payload, timeout=5)\n"
+        "with requests.Session() as s:\n"
+        "    s.get(url, timeout=5)\n"
+        "import httpx\n"
+        "with httpx.Client(timeout=5) as c:\n"
+        "    c.get(url, timeout=5)\n"
+    )
+    assert "py.request-no-timeout" not in ids(safe)
+
+
+def test_async_with_httpx_client_flagged_and_timeout_not_flagged():
+    flagged_src = (
+        "import httpx\n"
+        "async def f(url):\n"
+        "    async with httpx.AsyncClient() as c:\n"
+        "        await c.get(url, timeout=None)\n"
+    )
+    flagged = [i.line for i in analyzer.analyze_source(flagged_src) if i.rule_id == "py.request-no-timeout"]
+    assert flagged == [4], f"expected line [4] flagged for async with, got {flagged}"
+
+    safe_src = (
+        "import httpx\n"
+        "async def f(url):\n"
+        "    async with httpx.AsyncClient(timeout=5) as c:\n"
+        "        await c.get(url, timeout=5)\n"
+    )
+    assert "py.request-no-timeout" not in ids(safe_src)

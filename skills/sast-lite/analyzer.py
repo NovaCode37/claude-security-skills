@@ -107,6 +107,7 @@ class SecurityVisitor(ast.NodeVisitor):
         self.urlopen_funcs: set[str] = set()
         self.httpx_aliases: set[str] = {"httpx"}
         self.httpx_clients: set[str] = set()
+        self.requests_funcs: set[str] = set()
 
     def visit_Import(self, node: ast.Import):
         for alias in node.names:
@@ -125,6 +126,10 @@ class SecurityVisitor(ast.NodeVisitor):
             for alias in node.names:
                 if alias.name in OS_SHELL_FUNCS:
                     self.os_shell_funcs.add(alias.asname or alias.name)
+        elif node.module == "requests":
+            for alias in node.names:
+                if alias.name in REQUEST_METHODS:
+                    self.requests_funcs.add(alias.asname or alias.name)
         elif node.module == "urllib":
             for alias in node.names:
                 if alias.name == "request":
@@ -172,9 +177,11 @@ class SecurityVisitor(ast.NodeVisitor):
             target = _attr_chain(node.func)
         last = target.split(".")[-1] if target else ""
 
-        if isinstance(node.func, ast.Attribute) and node.func.attr in REQUEST_METHODS:
-            receiver = node.func.value
-            is_requests = (
+        is_bare_request = isinstance(node.func, ast.Name) and node.func.id in self.requests_funcs
+        if is_bare_request or (
+                isinstance(node.func, ast.Attribute) and node.func.attr in REQUEST_METHODS):
+            receiver = node.func.value if isinstance(node.func, ast.Attribute) else None
+            is_requests = is_bare_request or (
                 isinstance(receiver, ast.Name) and receiver.id in self.requests_aliases
             ) or self._is_requests_session(receiver)
             timeout = _kw(node, "timeout")
@@ -309,6 +316,29 @@ class SecurityVisitor(ast.NodeVisitor):
                           "parameterized queries.", "high")
 
         self.generic_visit(node)
+
+    def _track_with_items(self, node: ast.With | ast.AsyncWith):
+        # `with requests.Session() as s:` tracks `s` exactly like the
+        # assignment form does, so `s.get(url)` is checked too.
+        for item in node.items:
+            tgt = item.optional_vars
+            if not isinstance(tgt, ast.Name):
+                continue
+            if self._is_requests_session(item.context_expr):
+                self.requests_sessions.add(tgt.id)
+            else:
+                self.requests_sessions.discard(tgt.id)
+            if self._is_httpx_client(item.context_expr):
+                self.httpx_clients.add(tgt.id)
+            else:
+                self.httpx_clients.discard(tgt.id)
+        self.generic_visit(node)
+
+    def visit_With(self, node: ast.With):
+        self._track_with_items(node)
+
+    def visit_AsyncWith(self, node: ast.AsyncWith):
+        self._track_with_items(node)
 
     def visit_Assign(self, node: ast.Assign):
         is_session = self._is_requests_session(node.value)
