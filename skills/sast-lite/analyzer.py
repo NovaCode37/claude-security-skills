@@ -111,6 +111,10 @@ class SecurityVisitor(ast.NodeVisitor):
         self.requests_funcs: set[str] = set()
         self.ssl_aliases: set[str] = {"ssl"}
         self.cert_none_names: set[str] = set()
+        self.tarfile_aliases: set[str] = {"tarfile"}
+        self.zipfile_aliases: set[str] = {"zipfile"}
+        self.tar_receivers: set[str] = set()
+        self.zip_receivers: set[str] = set()
 
     def visit_Import(self, node: ast.Import):
         for alias in node.names:
@@ -124,6 +128,10 @@ class SecurityVisitor(ast.NodeVisitor):
                 self.urllib_request_aliases.add(alias.asname or "urllib.request")
             elif alias.name == "httpx":
                 self.httpx_aliases.add(alias.asname or "httpx")
+            elif alias.name == "tarfile":
+                self.tarfile_aliases.add(alias.asname or "tarfile")
+            elif alias.name == "zipfile":
+                self.zipfile_aliases.add(alias.asname or "zipfile")
         self.generic_visit(node)
 
     def visit_ImportFrom(self, node: ast.ImportFrom):
@@ -178,6 +186,32 @@ class SecurityVisitor(ast.NodeVisitor):
             return head in self.httpx_aliases and name in ("Client", "AsyncClient")
         return False
 
+    def _archive_kind(self, node: ast.AST) -> str:
+        """Return "tar" / "zip" when node evaluates to a tarfile/zipfile archive."""
+        if isinstance(node, ast.Name):
+            if node.id in self.tar_receivers:
+                return "tar"
+            if node.id in self.zip_receivers:
+                return "zip"
+        if isinstance(node, ast.Call):
+            head, _, name = _attr_chain(node.func).rpartition(".")
+            if head in self.tarfile_aliases and name in ("open", "TarFile"):
+                return "tar"
+            if head in self.zipfile_aliases and name == "ZipFile":
+                return "zip"
+        return ""
+
+    def _track_archive(self, name_node: ast.AST, value: ast.AST | None):
+        if not isinstance(name_node, ast.Name):
+            return
+        kind = self._archive_kind(value) if value is not None else ""
+        self.tar_receivers.discard(name_node.id)
+        self.zip_receivers.discard(name_node.id)
+        if kind == "tar":
+            self.tar_receivers.add(name_node.id)
+        elif kind == "zip":
+            self.zip_receivers.add(name_node.id)
+
     def _add(self, node: ast.AST, rule_id: str, cwe: str, msg: str, sev: str):
         line = getattr(node, "lineno", 0)
         col = getattr(node, "col_offset", 0)
@@ -193,7 +227,23 @@ class SecurityVisitor(ast.NodeVisitor):
             target = _attr_chain(node.func)
         last = target.split(".")[-1] if target else ""
 
-        is_bare_request = isinstance(node.func, ast.Name) and node.func.id in self.requests_funcs
+        if isinstance(node.func, ast.Attribute) and node.func.attr in ("extract", "extractall"):
+            kind = self._archive_kind(node.func.value)
+            if kind == "tar":
+                filt = _kw(node, "filter")
+                unsafe = filt is None or (
+                    isinstance(filt, ast.Constant) and filt.value == "fully_trusted")
+                if unsafe:
+                    self._add(node, "py.archive-extraction", "CWE-22",
+                              "tarfile extraction without filter= trusts member "
+                              "paths; a '../' or absolute member can write outside "
+                              "the destination. Use filter='data'.", "high")
+            elif kind == "zip":
+                self._add(node, "py.archive-extraction", "CWE-22",
+                          "zipfile extraction trusts member paths; older Pythons "
+                          "do not strip '..' or absolute paths. Validate each "
+                          "member name before extracting.", "medium")
+
         if is_bare_request or (
                 isinstance(node.func, ast.Attribute) and node.func.attr in REQUEST_METHODS):
             receiver = node.func.value if isinstance(node.func, ast.Attribute) else None
@@ -342,6 +392,8 @@ class SecurityVisitor(ast.NodeVisitor):
         # `with requests.Session() as s:` tracks `s` exactly like the
         # assignment form does, so `s.get(url)` is checked too.
         for item in node.items:
+            if item.optional_vars is not None:
+                self._track_archive(item.optional_vars, item.context_expr)
             tgt = item.optional_vars
             if not isinstance(tgt, ast.Name):
                 continue
@@ -362,6 +414,8 @@ class SecurityVisitor(ast.NodeVisitor):
         self._track_with_items(node)
 
     def visit_Assign(self, node: ast.Assign):
+        for tgt in node.targets:
+            self._track_archive(tgt, node.value)
         is_session = self._is_requests_session(node.value)
         is_httpx_client = self._is_httpx_client(node.value)
         for tgt in node.targets:
@@ -459,6 +513,7 @@ RULE_TITLES = {
     "py.hardcoded-secret": "Hardcoded secret",
     "py.insecure-random": "Non-cryptographic random used for a secret",
     "py.assert-security": "assert used for a security check",
+    "py.archive-extraction": "Archive extracted without path validation (TarSlip)",
     "py.syntax-error": "File could not be parsed",
 }
 
