@@ -6,6 +6,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+### Added
+- **`dependency-check` reads lockfiles.** `package-lock.json` (v1, v2 and v3) and `poetry.lock` are parsed, so transitive dependencies, where vulnerable versions usually are, get checked at their installed versions. A finding on a transitive dependency names the chain that pulled it in (`pulled in by webpack > terser`) in the summary and in a new JSON `via` field. When a lockfile and its manifest are both present, the lockfile wins and nothing is reported twice. `poetry.lock` uses a small built-in reader, so it works on Python 3.9 and 3.10 without `tomllib` (#53).
+
+### Changed
+- **`dependency-check --online` batches OSV.dev queries.** One `/v1/querybatch` request per 1000 packages, then one lookup per distinct advisory, instead of a request per package (#53).
+
+---
+
 ## [1.4.1] — 2026-12-05
 
 ### Fixed
