@@ -2,7 +2,8 @@
 name: dependency-check
 description: >-
   Audit project dependencies for known-vulnerable versions and risky pinning.
-  Parses requirements.txt and package.json, matches a bundled offline advisory
+  Parses requirements.txt, pyproject.toml, package.json, go.mod and the
+  package-lock.json / poetry.lock lockfiles, matches a bundled offline advisory
   DB, optionally queries OSV.dev live, and warns about unpinned versions. Use
   when the user asks to "check dependencies for vulnerabilities", "audit my
   requirements.txt / package.json", "scan for vulnerable packages", or "is my
@@ -12,7 +13,8 @@ license: MIT
 
 # Dependency Check
 
-Scans Python (`requirements.txt`) and npm (`package.json`) manifests for
+Scans Python (`requirements.txt`, `pyproject.toml`, `poetry.lock`), npm
+(`package.json`, `package-lock.json`) and Go (`go.mod`) dependency files for
 known-vulnerable versions and supply-chain risks. **Offline by default** — it
 ships a bundled advisory database so it runs in air-gapped CI — with an optional
 live OSV.dev lookup. Pure standard library.
@@ -69,6 +71,24 @@ The bundled DB is intentionally small (well-known historical CVEs) so the tool
 is self-contained and testable. For comprehensive coverage use `--online`
 (OSV.dev) or integrate a dedicated scanner; treat the offline DB as a fast
 first pass.
+
+## Lockfiles
+
+`package-lock.json` (v1, v2 and v3) and `poetry.lock` record what is actually
+installed, transitive dependencies included, so they are where vulnerable
+versions usually turn up. When a lockfile sits next to its manifest, the
+directory scan reads the lockfile instead of the manifest, so nothing is
+reported twice; the manifest is still used to tell direct dependencies from
+transitive ones.
+
+A finding on a transitive dependency names the chain that pulled it in, e.g.
+`pulled in by webpack > terser`, in the summary and in the JSON `via` field.
+Fix it by upgrading the first package in the chain, or override the version
+(`overrides` in package.json, an explicit constraint in pyproject.toml).
+
+`poetry.lock` is read with a small built-in reader, so it works on Python 3.9+
+without `tomllib`. `--online` sends OSV.dev one batched query per 1000
+packages, so large lockfiles stay fast.
 
 ## Go indirect dependencies
 
