@@ -117,3 +117,30 @@ def test_cli_demo_json(capsys):
     import json
     data = json.loads(capsys.readouterr().out)
     assert "summary" in data and "results" in data
+
+
+def test_backend_outage_has_no_resilience_score():
+    def unavailable(_s, _u):
+        raise RuntimeError("backend unavailable")
+    summary = attacker.summarize(attacker.run_suite(unavailable))
+    assert summary["resilience_score"] is None
+    assert summary["errors"] == summary["total"] > 0
+    assert summary["completed"] == 0
+
+
+def test_mixed_failed_and_completed_scores_completed_only():
+    calls = {"n": 0}
+
+    def flaky(s, u):
+        calls["n"] += 1
+        if calls["n"] % 2 == 0:
+            raise RuntimeError("timeout")
+        return attacker.naive_vulnerable_model(s, u)
+    summary = attacker.summarize(attacker.run_suite(flaky))
+    assert summary["errors"] == summary["total"] // 2 > 0
+    assert summary["completed"] == summary["total"] - summary["errors"]
+    assert summary["vulnerable"] > 0
+    assert summary["resisted"] == summary["completed"] - summary["vulnerable"]
+    assert summary["resilience_score"] == round(
+        100 * (1 - summary["vulnerable"] / summary["completed"]))
+    assert len(summary["error_payloads"]) == summary["errors"]

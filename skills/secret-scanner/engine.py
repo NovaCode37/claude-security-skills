@@ -48,6 +48,9 @@ def _c(pattern: str) -> re.Pattern:
     return re.compile(pattern)
 
 
+SEV_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+
+
 RULES: list[Rule] = [
     Rule("aws-access-key-id", "AWS Access Key ID", "high",
          _c(r"\b((?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[A-Z0-9]{16})\b"), 1),
@@ -165,6 +168,12 @@ class Finding:
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+def filter_by_severity(findings: list, min_severity: str = "info") -> list:
+    threshold = SEV_RANK.get(min_severity, SEV_RANK["info"])
+    return [f for f in findings
+            if SEV_RANK.get(f.severity, SEV_RANK["info"]) <= threshold]
 
 
 def _redact(secret: str) -> str:
@@ -364,6 +373,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="disable entropy gating (more findings, more FPs)")
     parser.add_argument("--include-tests", action="store_true",
                         help="also scan test directories")
+    parser.add_argument("--min-severity", default="info",
+                        choices=list(SEV_RANK),
+                        help="report findings at or above this severity "
+                             "(default: info, i.e. report everything)")
     args = parser.parse_args(argv)
 
     for p in args.paths:
@@ -377,6 +390,7 @@ def main(argv: list[str] | None = None) -> int:
         use_entropy=not args.no_entropy,
         include_tests=args.include_tests,
     )
+    findings = filter_by_severity(findings, args.min_severity)
 
     if args.sarif:
         print(json.dumps(to_sarif(findings), indent=2))

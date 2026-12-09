@@ -143,7 +143,7 @@ jobs:
 
 Entradas: `skills` (por defecto `secret-scanner,sast-lite`; disponibles
 `secret-scanner`, `sast-lite`, `dependency-check`, `dockerfile-scan`), `path`
-(por defecto `.`), `min-severity` (para `sast-lite` y `dependency-check`) y
+(por defecto `.`), `min-severity` (para todos los motores) y
 `sarif` (por defecto `true`). Salidas: `findings`, con el número de hallazgos,
 y `sarif-dir`. Un hallazgo hace fallar el paso, igual que los motores. El SARIF
 de `secret-scanner` nunca incluye el secreto ni la línea donde está, solo el

@@ -144,7 +144,7 @@ jobs:
 |---|---|---|
 | `skills` | `secret-scanner,sast-lite` | Any of `secret-scanner`, `sast-lite`, `dependency-check`, `dockerfile-scan` |
 | `path` | `.` | What to scan; space-separated for several paths |
-| `min-severity` | `info` | Applies to `sast-lite` and `dependency-check` |
+| `min-severity` | `info` | Applies to every engine |
 | `sarif` | `true` | Write SARIF for the engines that support it |
 
 Outputs are `findings`, the total count, and `sarif-dir`. A finding fails
