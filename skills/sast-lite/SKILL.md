@@ -34,6 +34,7 @@ are actually called — so `subprocess.run(cmd, shell=True)` is flagged while
 | `yaml.load` without SafeLoader | CWE-20 | high |
 | SQL via f-string / concat / `.format` / `%` | CWE-89 | high |
 | `requests(verify=False)` | CWE-295 | high |
+| `ssl._create_unverified_context()`, `check_hostname = False`, `verify_mode = CERT_NONE` | CWE-295 | high |
 | Hardcoded password/secret literal | CWE-798 | high |
 | `random` used for a token, password, OTP, nonce or salt | CWE-330 | high |
 | Weak hash (md5/sha1) | CWE-327 | medium |
