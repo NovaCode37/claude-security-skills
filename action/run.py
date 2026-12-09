@@ -9,13 +9,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 ENGINES = {
     "secret-scanner": {"script": "skills/secret-scanner/engine.py", "multi": True,
-                       "min_severity": False, "sarif": True, "exclude": True},
+                       "min_severity": True, "sarif": True, "exclude": True},
     "sast-lite": {"script": "skills/sast-lite/analyzer.py", "multi": True,
                   "min_severity": True, "sarif": True, "exclude": True},
     "dependency-check": {"script": "skills/dependency-check/checker.py", "multi": False,
                          "min_severity": True, "sarif": False},
     "dockerfile-scan": {"script": "skills/dockerfile-scan/scanner.py", "multi": False,
-                        "min_severity": False, "sarif": False},
+                        "min_severity": True, "sarif": False},
 }
 
 SEVERITIES = ("critical", "high", "medium", "low", "info")
