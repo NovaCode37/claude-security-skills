@@ -107,11 +107,15 @@ class SecurityVisitor(ast.NodeVisitor):
         self.urlopen_funcs: set[str] = set()
         self.httpx_aliases: set[str] = {"httpx"}
         self.httpx_clients: set[str] = set()
+        self.ssl_aliases: set[str] = {"ssl"}
+        self.cert_none_names: set[str] = set()
 
     def visit_Import(self, node: ast.Import):
         for alias in node.names:
             if alias.name == "os":
                 self.os_aliases.add(alias.asname or "os")
+            elif alias.name == "ssl":
+                self.ssl_aliases.add(alias.asname or "ssl")
             elif alias.name == "requests":
                 self.requests_aliases.add(alias.asname or "requests")
             elif alias.name == "urllib.request":
@@ -125,6 +129,10 @@ class SecurityVisitor(ast.NodeVisitor):
             for alias in node.names:
                 if alias.name in OS_SHELL_FUNCS:
                     self.os_shell_funcs.add(alias.asname or alias.name)
+        elif node.module == "ssl":
+            for alias in node.names:
+                if alias.name == "CERT_NONE":
+                    self.cert_none_names.add(alias.asname or alias.name)
         elif node.module == "urllib":
             for alias in node.names:
                 if alias.name == "request":
@@ -147,6 +155,13 @@ class SecurityVisitor(ast.NodeVisitor):
         if isinstance(node, ast.Call):
             head, _, name = _attr_chain(node.func).rpartition(".")
             return head in self.requests_aliases and name in ("Session", "session")
+        return False
+
+    def _is_cert_none(self, node: ast.AST) -> bool:
+        if isinstance(node, ast.Name):
+            return node.id in self.cert_none_names
+        if isinstance(node, ast.Attribute) and node.attr == "CERT_NONE":
+            return _attr_chain(node.value) in self.ssl_aliases
         return False
 
     def _is_httpx_client(self, node: ast.AST) -> bool:
@@ -272,6 +287,11 @@ class SecurityVisitor(ast.NodeVisitor):
                       "TLS certificate verification disabled (verify=False).",
                       "high")
 
+        if last == "_create_unverified_context":
+            self._add(node, "py.tls-verify-disabled", "CWE-295",
+                      f"{target}() creates an SSL context that skips certificate "
+                      "and hostname verification.", "high")
+
         if target.endswith("tempfile.mktemp") or last == "mktemp":
             self._add(node, "py.insecure-temp", "CWE-377",
                       "tempfile.mktemp() is race-prone; use mkstemp()/"
@@ -331,6 +351,18 @@ class SecurityVisitor(ast.NodeVisitor):
                     self._add(node, "py.hardcoded-secret", "CWE-798",
                               f"Hardcoded secret in variable '{name}'.",
                               "high")
+
+        for tgt in node.targets:
+            if not isinstance(tgt, ast.Attribute):
+                continue
+            if tgt.attr == "check_hostname" and _is_const_false(node.value):
+                self._add(node, "py.tls-verify-disabled", "CWE-295",
+                          "check_hostname = False disables TLS hostname "
+                          "verification.", "high")
+            elif tgt.attr == "verify_mode" and self._is_cert_none(node.value):
+                self._add(node, "py.tls-verify-disabled", "CWE-295",
+                          "verify_mode = CERT_NONE disables TLS certificate "
+                          "verification.", "high")
 
         # Only when the value is being assigned to something that reads like a
         # credential. Flagging every random.choice would bury this in noise
