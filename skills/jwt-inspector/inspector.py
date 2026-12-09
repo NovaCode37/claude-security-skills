@@ -52,6 +52,13 @@ class Issue:
 
 WEAK_ALGS = {"none", "hs256", "hs384", "hs512"}
 
+def _kid_is_path_or_url(kid: str) -> bool:
+    """A plain opaque key id is normal, and so is a base64-style one ('/' is
+    in the base64 alphabet). Flag traversal segments, backslashes, absolute
+    paths and URL schemes."""
+    return ("\\" in kid or "://" in kid or kid.startswith("/")
+            or ".." in kid.split("/"))
+
 def audit(jwt: DecodedJWT) -> list[Issue]:
     issues: list[Issue] = []
     alg = str(jwt.header.get("alg", "")).strip()
@@ -68,6 +75,25 @@ def audit(jwt: DecodedJWT) -> list[Issue]:
     if "typ" not in jwt.header:
         issues.append(Issue("typ-missing", "low",
                             "Header has no 'typ' field."))
+
+    # Header fields that let the token point the verifier at attacker-chosen
+    # key material (key confusion / SSRF).
+    if "jku" in jwt.header:
+        issues.append(Issue("header-jku", "high",
+                            "Header 'jku' points to a JWK Set URL: the "
+                            "verifier may fetch keys from an attacker-chosen "
+                            "location (key confusion / SSRF)."))
+    if "x5u" in jwt.header:
+        issues.append(Issue("header-x5u", "high",
+                            "Header 'x5u' points to an X.509 certificate URL: "
+                            "the verifier may trust a key fetched from an "
+                            "attacker-chosen location (key confusion / SSRF)."))
+    kid = jwt.header.get("kid")
+    if isinstance(kid, str) and _kid_is_path_or_url(kid):
+        issues.append(Issue("header-kid-injection", "high",
+                            "Header 'kid' looks like a path or URL; if used "
+                            "to load keys from disk or the network it enables "
+                            "path traversal or SSRF (key confusion)."))
 
     if alg_lower.startswith("hs"):
         issues.append(Issue("alg-symmetric", "medium",
