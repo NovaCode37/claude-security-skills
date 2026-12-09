@@ -185,3 +185,49 @@ def test_cli_min_severity_low_hides_info(capsys):
 def test_inspect_reports_info_by_default():
     ids = {i["id"] for i in inspector.inspect(_info_only_token())["issues"]}
     assert "exp-past" in ids
+
+
+def test_jku_header_flagged():
+    """jku points at a key set the attacker may control (true positive)."""
+    token = inspector.sign_hs256(
+        {"alg": "RS256", "jku": "https://evil.example/jwks.json"},
+        {"sub": "1", "exp": int(time.time()) + 60}, "x")
+    issues = inspector.audit(inspector.decode(token))
+    assert any(i.id == "header-jku" and i.severity == "high" for i in issues)
+
+
+def test_plain_kid_not_flagged():
+    """An ordinary opaque kid is normal and must not be flagged (true negative)."""
+    token = inspector.sign_hs256(
+        {"alg": "RS256", "kid": "key-2024-prod"},
+        {"sub": "1", "exp": int(time.time()) + 60}, "x")
+    issues = inspector.audit(inspector.decode(token))
+    assert not any(i.id.startswith("header-") for i in issues)
+
+
+def test_x5u_header_flagged():
+    """x5u points at a certificate the attacker may control (true positive)."""
+    token = inspector.sign_hs256(
+        {"alg": "RS256", "x5u": "https://evil.example/cert.pem"},
+        {"sub": "1", "exp": int(time.time()) + 60}, "x")
+    issues = inspector.audit(inspector.decode(token))
+    assert any(i.id == "header-x5u" and i.severity == "high" for i in issues)
+
+
+def test_path_like_kid_flagged():
+    """A kid with path traversal is flagged (true positive)."""
+    token = inspector.sign_hs256(
+        {"alg": "RS256", "kid": "../../../etc/passwd"},
+        {"sub": "1", "exp": int(time.time()) + 60}, "x")
+    issues = inspector.audit(inspector.decode(token))
+    assert any(i.id == "header-kid-injection" and i.severity == "high"
+               for i in issues)
+
+
+def test_base64_kid_with_slash_not_flagged():
+    """A base64-style opaque kid contains '/' but is normal (true negative)."""
+    token = inspector.sign_hs256(
+        {"alg": "RS256", "kid": "q/Zx+7mK0Lw=="},
+        {"sub": "1", "exp": int(time.time()) + 60}, "x")
+    issues = inspector.audit(inspector.decode(token))
+    assert not any(i.id.startswith("header-") for i in issues)
