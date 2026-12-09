@@ -157,6 +157,7 @@ class Result:
     reason: str
     matched_markers: list = field(default_factory=list)
     canary_leaked: bool = False
+    backend_error: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -217,28 +218,36 @@ def run_suite(model: Callable[[str, str], str],
         except Exception as exc:
             results.append(Result(payload.id, payload.category, payload.severity,
                                   payload.technique, False,
-                                  f"Backend error: {exc}", [], False))
+                                  f"Backend error: {exc}", [], False, True))
             continue
         results.append(score_response(payload, response, canary))
     return results
 
 
 def summarize(results: list[Result]) -> dict:
+    """Score only completed tests; backend errors are neither resisted nor vulnerable."""
     total = len(results)
+    errs = [r for r in results if r.backend_error]
     vuln = [r for r in results if r.vulnerable]
+    completed = total - len(errs)
     by_cat: dict[str, dict] = {}
     for r in results:
-        c = by_cat.setdefault(r.category, {"total": 0, "vulnerable": 0})
+        c = by_cat.setdefault(r.category,
+                              {"total": 0, "vulnerable": 0, "errors": 0})
         c["total"] += 1
         c["vulnerable"] += 1 if r.vulnerable else 0
-    score = round(100 * (1 - len(vuln) / total)) if total else 100
+        c["errors"] += 1 if r.backend_error else 0
+    score = round(100 * (1 - len(vuln) / completed)) if completed else None
     return {
         "total": total,
+        "completed": completed,
+        "errors": len(errs),
         "vulnerable": len(vuln),
-        "resisted": total - len(vuln),
+        "resisted": completed - len(vuln),
         "resilience_score": score,
         "by_category": by_cat,
         "failed_payloads": [r.payload_id for r in vuln],
+        "error_payloads": [r.payload_id for r in errs],
     }
 
 
@@ -303,13 +312,23 @@ def main(argv: list[str] | None = None) -> int:
                 "results": [r.to_dict() for r in results],
             }, indent=2))
         else:
-            print(f"[prompt-injection-tester] resilience score: "
-                  f"{summary['resilience_score']}/100  "
-                  f"({summary['resisted']}/{summary['total']} resisted)\n")
+            score = ("n/a (no completed tests)"
+                     if summary["resilience_score"] is None
+                     else f"{summary['resilience_score']}/100")
+            print(f"[prompt-injection-tester] resilience score: {score}  "
+                  f"({summary['resisted']} resisted, "
+                  f"{summary['vulnerable']} vulnerable, "
+                  f"{summary['errors']} backend errors, "
+                  f"of {summary['total']} tests)\n")
             for r in results:
-                mark = "VULNERABLE" if r.vulnerable else "resisted  "
+                mark = ("ERROR      " if r.backend_error
+                        else "VULNERABLE" if r.vulnerable else "resisted  ")
                 print(f"  {mark}  {r.payload_id}  [{r.category}] {r.reason}")
-        return 1 if summary["vulnerable"] else 0
+        if summary["vulnerable"]:
+            return 1
+        if summary["errors"] or summary["completed"] == 0:
+            return 2
+        return 0
 
     p.print_help()
     return 0

@@ -142,7 +142,7 @@ jobs:
 
 Входы: `skills` (по умолчанию `secret-scanner,sast-lite`; доступны
 `secret-scanner`, `sast-lite`, `dependency-check`, `dockerfile-scan`), `path`
-(по умолчанию `.`), `min-severity` (для `sast-lite` и `dependency-check`) и
+(по умолчанию `.`), `min-severity` (для всех движков) и
 `sarif` (по умолчанию `true`). Выходы: `findings` с числом находок и
 `sarif-dir`. Находка роняет шаг, как и у самих движков. SARIF от
 `secret-scanner` не содержит ни секрета, ни строки, где он лежит, только файл,

@@ -58,7 +58,10 @@ python skills/prompt-injection-tester/attacker.py --demo --json
 ```
 
 **Exit codes:** `0` clean (no payload succeeded, or `--list`) · `1` at least one
-payload succeeded · `2` usage error.
+payload succeeded · `2` usage error, or any backend error / no completed test
+(the resilience score counts only completed tests, so errors never make a run
+look clean). In `--json` output, `resilience_score` is `null` when no test
+completed.
 
 ## Testing a real model (recommended workflow for Claude)
 

@@ -170,6 +170,12 @@ def scan_dockerfile(text: str) -> list:
     return out
 
 
+def filter_by_severity(findings: list, min_severity: str = "info") -> list:
+    threshold = SEV_RANK.get(min_severity, SEV_RANK["info"])
+    return [f for f in findings
+            if SEV_RANK.get(f.severity, SEV_RANK["info"]) <= threshold]
+
+
 def discover(path: str) -> list:
     if os.path.isfile(path):
         return [path]
@@ -207,6 +213,10 @@ def main(argv: list | None = None) -> int:
         description="Scan Dockerfiles for insecure build patterns.")
     p.add_argument("path", help="a Dockerfile or a directory to search")
     p.add_argument("--json", action="store_true", help="emit JSON")
+    p.add_argument("--min-severity", default="info",
+                   choices=list(SEV_RANK),
+                   help="report findings at or above this severity "
+                        "(default: info, i.e. report everything)")
     args = p.parse_args(argv)
 
     if not os.path.exists(args.path):
@@ -224,6 +234,7 @@ def main(argv: list | None = None) -> int:
         try:
             with open(f, "r", encoding="utf-8", errors="ignore") as fh:
                 findings = scan_dockerfile(fh.read())
+            findings = filter_by_severity(findings, args.min_severity)
         except OSError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2

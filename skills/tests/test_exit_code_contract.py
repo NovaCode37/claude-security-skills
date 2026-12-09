@@ -193,3 +193,32 @@ def test_json_report_matches_exit_code(skill, tmp_path, capsys):
         data = json.loads(capsys.readouterr().out)
         assert rc == expected
         assert (count_json(data) > 0) == (rc == 1)
+
+
+# --- --min-severity on the engines that take it (issue #65) -----------------
+
+MIN_SEVERITY_SKILLS = ["secret-scanner", "dockerfile-scan"]
+
+
+@pytest.mark.parametrize("skill", MIN_SEVERITY_SKILLS)
+def test_min_severity_filters_report_and_exit(skill, tmp_path, capsys):
+    """A filtered run with nothing left exits 0 and reports an empty list."""
+    module, _, findings_argv, _, _ = _cases(tmp_path)[skill]
+    rc = _rc(module, list(findings_argv) + ["--min-severity", "critical", "--json"])
+    assert rc == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+
+@pytest.mark.parametrize("skill", MIN_SEVERITY_SKILLS)
+def test_min_severity_keeps_findings_at_threshold(skill, tmp_path, capsys):
+    """Findings at or above the threshold still fail the run."""
+    module, _, findings_argv, _, _ = _cases(tmp_path)[skill]
+    assert _rc(module, list(findings_argv) + ["--min-severity", "high"]) == 1
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize("skill", MIN_SEVERITY_SKILLS)
+def test_min_severity_rejects_unknown_level(skill, tmp_path, capsys):
+    module, _, findings_argv, _, _ = _cases(tmp_path)[skill]
+    assert _rc(module, list(findings_argv) + ["--min-severity", "bogus"]) == 2
+    capsys.readouterr()

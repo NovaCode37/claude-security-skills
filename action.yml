@@ -16,7 +16,7 @@ inputs:
     required: false
     default: .
   min-severity:
-    description: Report findings at or above this severity (critical, high, medium, low, info). Applies to sast-lite and dependency-check.
+    description: Report findings at or above this severity (critical, high, medium, low, info). Applies to every engine.
     required: false
     default: info
   sarif:
