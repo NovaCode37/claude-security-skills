@@ -222,3 +222,53 @@ def test_cli_json_output(tmp_path, capsys):
     data = json.loads(out)
     assert isinstance(data, list) and data
     assert data[0]["rule_id"]
+
+
+def test_exclude_prunes_dirs_and_skips_files(tmp_path):
+    secret = "token = 'ghp_" + "x" * 36 + "'"
+    (tmp_path / "app.py").write_text(secret)
+    (tmp_path / "fixtures").mkdir()
+    (tmp_path / "fixtures" / "fake.py").write_text(secret)
+    (tmp_path / "pkg" / "generated").mkdir(parents=True)
+    (tmp_path / "pkg" / "generated" / "client.py").write_text(secret)
+    (tmp_path / "notes.py").write_text(secret)
+
+    def names(exclude):
+        return sorted(os.path.relpath(f.path, tmp_path).replace(os.sep, "/")
+                      for f in engine.scan_paths([str(tmp_path)], exclude=exclude))
+
+    assert names([]) == ["app.py", "fixtures/fake.py", "notes.py",
+                         "pkg/generated/client.py"]
+    assert names(["fixtures/*", "**/generated/*"]) == ["app.py", "notes.py"]
+    assert names(["notes.py"]) == ["app.py", "fixtures/fake.py",
+                                   "pkg/generated/client.py"]
+    assert names(["no/such/path/*"]) == names([])
+
+
+def test_excluded_directory_is_not_walked(tmp_path, monkeypatch):
+    (tmp_path / "vendor" / "deep").mkdir(parents=True)
+    (tmp_path / "vendor" / "deep" / "x.py").write_text("x = 1\n")
+    (tmp_path / "app.py").write_text("x = 1\n")
+    walked = []
+    real_walk = os.walk
+
+    def spy(top, *a, **k):
+        for dirpath, dirs, files in real_walk(top, *a, **k):
+            walked.append(os.path.relpath(dirpath, tmp_path).replace(os.sep, "/"))
+            yield dirpath, dirs, files
+
+    monkeypatch.setattr(engine.os, "walk", spy)
+    files = list(engine.iter_files([str(tmp_path)], False, ["vendor"]))
+    assert [os.path.basename(f) for f in files] == ["app.py"]
+    assert "vendor" not in walked and "vendor/deep" not in walked
+
+
+def test_exclude_file_root_matches_relative_to_scan_root(tmp_path, monkeypatch):
+    (tmp_path / "src").mkdir()
+    target = tmp_path / "src" / "x.py"
+    target.write_text("x = 1\n")
+    monkeypatch.chdir(tmp_path)
+    # The same file must be excluded however the root is written.
+    for root in ("src/x.py", "./src/x.py"):
+        assert list(engine.iter_files([root], False, ["src/*"])) == []
+        assert list(engine.iter_files([root], False, ["other/*"])) == [root]

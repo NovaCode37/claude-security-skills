@@ -54,6 +54,10 @@ python skills/sast-lite/analyzer.py . --json
 
 # Only show high+ severity
 python skills/sast-lite/analyzer.py . --min-severity high
+
+# Leave out paths on purpose (repeatable; fnmatch against the path relative
+# to the scan root). Excluded directories are not walked at all.
+python skills/sast-lite/analyzer.py . --exclude 'tests/fixtures/*' --exclude '**/generated/*'
 ```
 
 **Exit codes:** `0` clean · `1` issues found · `2` usage/parse error — ready

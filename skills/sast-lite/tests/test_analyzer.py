@@ -323,6 +323,63 @@ def test_httpx_defaults_finite_timeout_and_skips_unknown_kwargs(call):
     assert "py.request-no-timeout" not in ids(f"import httpx\n{call}")
 
 
+def test_exclude_skips_matching_dirs_and_files(tmp_path, capsys):
+    bad = "import os\nos.system(cmd)\n"
+    (tmp_path / "keep.py").write_text(bad)
+    (tmp_path / "tests" / "fixtures").mkdir(parents=True)
+    (tmp_path / "tests" / "fixtures" / "vuln.py").write_text(bad)
+    (tmp_path / "pkg" / "generated").mkdir(parents=True)
+    (tmp_path / "pkg" / "generated" / "client.py").write_text(bad)
+    (tmp_path / "skip_me.py").write_text(bad)
+
+    def names(exclude):
+        return sorted(os.path.relpath(i.path, tmp_path).replace(os.sep, "/")
+                      for i in analyzer.analyze_paths([str(tmp_path)], exclude=exclude))
+
+    assert names([]) == ["keep.py", "pkg/generated/client.py",
+                         "skip_me.py", "tests/fixtures/vuln.py"]
+    assert names(["tests/fixtures/*", "**/generated/*", "skip_me.py"]) == ["keep.py"]
+    # A pattern that matches nothing changes nothing.
+    assert names(["nothing/here/*"]) == names([])
+
+    # The CLI takes --exclude, repeatable.
+    rc = analyzer.main([str(tmp_path), "--json",
+                        "--exclude", "tests/fixtures/*",
+                        "--exclude", "**/generated/*"])
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "vuln.py" not in out and "client.py" not in out
+    assert "keep.py" in out
+
+
+def test_exclude_file_root_matches_relative_to_scan_root(tmp_path, monkeypatch):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "x.py").write_text("import os\nos.system(cmd)\n")
+    monkeypatch.chdir(tmp_path)
+    # The same file must be excluded however the root is written.
+    for root in ("src/x.py", "./src/x.py"):
+        assert list(analyzer.iter_py_files([root], ["src/*"])) == []
+        assert list(analyzer.iter_py_files([root], ["other/*"])) == [root]
+
+
+def test_excluded_directory_is_not_walked(tmp_path, monkeypatch):
+    (tmp_path / "vendor" / "deep").mkdir(parents=True)
+    (tmp_path / "vendor" / "deep" / "x.py").write_text("x = 1\n")
+    (tmp_path / "app.py").write_text("x = 1\n")
+    walked = []
+    real_walk = os.walk
+
+    def spy(top, *a, **k):
+        for dirpath, dirs, files in real_walk(top, *a, **k):
+            walked.append(os.path.relpath(dirpath, tmp_path).replace(os.sep, "/"))
+            yield dirpath, dirs, files
+
+    monkeypatch.setattr(analyzer.os, "walk", spy)
+    files = list(analyzer.iter_py_files([str(tmp_path)], ["vendor"]))
+    assert [os.path.basename(f) for f in files] == ["app.py"]
+    assert "vendor" not in walked and "vendor/deep" not in walked
+
+
 def test_from_import_and_with_session_requests_flagged():
     src = (
         "from requests import get, post as send\n"

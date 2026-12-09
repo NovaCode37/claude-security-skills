@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import argparse
 import ast
+import fnmatch
 import json
 import os
 import sys
 from dataclasses import dataclass, asdict
-from typing import Iterable, Iterator
+from typing import Iterable, Iterator, Sequence
 
 SKIP_DIRS = {
     ".git", "node_modules", "venv", ".venv", "env", "__pycache__",
@@ -520,24 +521,60 @@ def to_sarif(issues: list[Issue]) -> dict:
     }
 
 
-def iter_py_files(paths: Iterable[str]) -> Iterator[str]:
+def _is_excluded(rel: str, patterns: Sequence[str]) -> bool:
+    """rel is a scan-root-relative path with '/' separators."""
+    for pat in patterns:
+        if fnmatch.fnmatch(rel, pat):
+            return True
+        # "**/x/*" should also match a top-level "x/..." path.
+        if pat.startswith("**/") and fnmatch.fnmatch(rel, pat[3:]):
+            return True
+    return False
+
+
+def _rel(path: str, root: str) -> str:
+    return os.path.relpath(path, root).replace(os.sep, "/")
+
+
+def iter_py_files(paths: Iterable[str],
+                  exclude: Sequence[str] = ()) -> Iterator[str]:
+    patterns = [p.rstrip("/") for p in exclude if p.strip("/")]
     for root in paths:
         if os.path.isfile(root):
-            if root.endswith(".py"):
+            name = os.path.normpath(root).replace(os.sep, "/")
+            if (root.endswith(".py")
+                    and not _is_excluded(name, patterns)
+                    and not _is_excluded(os.path.basename(name), patterns)):
                 yield root
             continue
         for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+            # Prune excluded directories so they are never walked. A pattern
+            # like "tests/fixtures/*" should also drop "tests/fixtures" itself.
+            kept = []
+            for d in dirnames:
+                if d in SKIP_DIRS:
+                    continue
+                rel_dir = _rel(os.path.join(dirpath, d), root)
+                if patterns and (_is_excluded(rel_dir, patterns)
+                                 or _is_excluded(rel_dir + "/", patterns)):
+                    continue
+                kept.append(d)
+            dirnames[:] = kept
             for name in filenames:
-                if name.endswith(".py"):
-                    yield os.path.join(dirpath, name)
+                if not name.endswith(".py"):
+                    continue
+                full = os.path.join(dirpath, name)
+                if patterns and _is_excluded(_rel(full, root), patterns):
+                    continue
+                yield full
 
 
 def analyze_paths(paths: Iterable[str],
-                  min_severity: str = "info") -> list[Issue]:
+                  min_severity: str = "info",
+                  exclude: Sequence[str] = ()) -> list[Issue]:
     threshold = SEVERITY_RANK.get(min_severity, 3)
     issues: list[Issue] = []
-    for path in iter_py_files(paths):
+    for path in iter_py_files(paths, exclude):
         try:
             with open(path, "r", encoding="utf-8", errors="ignore") as fh:
                 src = fh.read()
@@ -591,6 +628,10 @@ def main(argv: list[str] | None = None) -> int:
                    choices=list(SEVERITY_RANK),
                    help="report issues at or above this severity "
                         "(default: info, i.e. report everything)")
+    p.add_argument("--exclude", action="append", default=[], metavar="PATTERN",
+                   help="skip paths matching this fnmatch pattern, relative to "
+                        "the scan root (e.g. 'tests/fixtures/*' or "
+                        "'**/generated/*'); repeatable")
     args = p.parse_args(argv)
 
     for path in args.paths:
@@ -598,7 +639,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: path not found: {path}", file=sys.stderr)
             return 2
 
-    issues = analyze_paths(args.paths, min_severity=args.min_severity)
+    issues = analyze_paths(args.paths, min_severity=args.min_severity,
+                           exclude=args.exclude)
     if args.sarif:
         print(json.dumps(to_sarif(issues), indent=2))
     elif args.json:

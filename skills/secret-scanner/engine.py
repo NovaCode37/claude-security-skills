@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import math
 import os
 import re
 import sys
 from dataclasses import dataclass, asdict
-from typing import Iterable, Iterator
+from typing import Iterable, Iterator, Sequence
 
 
 SKIP_DIRS = {
@@ -182,21 +183,54 @@ def _redact(secret: str) -> str:
     return f"{secret[:4]}...{secret[-4:]} (len={len(secret)})"
 
 
-def iter_files(paths: Iterable[str], include_tests: bool) -> Iterator[str]:
+def _is_excluded(rel: str, patterns: Sequence[str]) -> bool:
+    """rel is a scan-root-relative path with '/' separators."""
+    for pat in patterns:
+        if fnmatch.fnmatch(rel, pat):
+            return True
+        # "**/x/*" should also match a top-level "x/..." path.
+        if pat.startswith("**/") and fnmatch.fnmatch(rel, pat[3:]):
+            return True
+    return False
+
+
+def _rel(path: str, root: str) -> str:
+    return os.path.relpath(path, root).replace(os.sep, "/")
+
+
+def iter_files(paths: Iterable[str], include_tests: bool,
+               exclude: Sequence[str] = ()) -> Iterator[str]:
+    patterns = [p.rstrip("/") for p in exclude if p.strip("/")]
     for root_path in paths:
         if os.path.isfile(root_path):
-            yield root_path
+            name = os.path.normpath(root_path).replace(os.sep, "/")
+            if not (_is_excluded(name, patterns)
+                    or _is_excluded(os.path.basename(name), patterns)):
+                yield root_path
             continue
         for dirpath, dirnames, filenames in os.walk(root_path):
-            dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
-            if not include_tests:
-                dirnames[:] = [d for d in dirnames
-                               if d not in ("test", "tests", "__tests__")]
+            # Prune excluded directories so they are never walked. A pattern
+            # like "tests/fixtures/*" should also drop "tests/fixtures" itself.
+            kept = []
+            for d in dirnames:
+                if d in SKIP_DIRS:
+                    continue
+                if not include_tests and d in ("test", "tests", "__tests__"):
+                    continue
+                rel_dir = _rel(os.path.join(dirpath, d), root_path)
+                if patterns and (_is_excluded(rel_dir, patterns)
+                                 or _is_excluded(rel_dir + "/", patterns)):
+                    continue
+                kept.append(d)
+            dirnames[:] = kept
             for name in filenames:
                 ext = os.path.splitext(name)[1].lower()
                 if ext in BINARY_EXT:
                     continue
-                yield os.path.join(dirpath, name)
+                full = os.path.join(dirpath, name)
+                if patterns and _is_excluded(_rel(full, root_path), patterns):
+                    continue
+                yield full
 
 
 def scan_text(text: str, path: str, min_entropy: float,
@@ -254,9 +288,10 @@ def scan_file(path: str, min_entropy: float, use_entropy: bool) -> list[Finding]
 
 def scan_paths(paths: Iterable[str], min_entropy: float = 3.5,
                use_entropy: bool = True,
-               include_tests: bool = False) -> list[Finding]:
+               include_tests: bool = False,
+               exclude: Sequence[str] = ()) -> list[Finding]:
     results: list[Finding] = []
-    for path in iter_files(paths, include_tests):
+    for path in iter_files(paths, include_tests, exclude):
         results.extend(scan_file(path, min_entropy, use_entropy))
     sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
     results.sort(key=lambda f: (sev_order.get(f.severity, 9), f.path, f.line))
@@ -373,6 +408,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="disable entropy gating (more findings, more FPs)")
     parser.add_argument("--include-tests", action="store_true",
                         help="also scan test directories")
+    parser.add_argument("--exclude", action="append", default=[], metavar="PATTERN",
+                        help="skip paths matching this fnmatch pattern, relative to "
+                             "the scan root (e.g. 'tests/fixtures/*' or "
+                             "'**/generated/*'); repeatable")
     parser.add_argument("--min-severity", default="info",
                         choices=list(SEV_RANK),
                         help="report findings at or above this severity "
@@ -389,6 +428,7 @@ def main(argv: list[str] | None = None) -> int:
         min_entropy=args.min_entropy,
         use_entropy=not args.no_entropy,
         include_tests=args.include_tests,
+        exclude=args.exclude,
     )
     findings = filter_by_severity(findings, args.min_severity)
 
