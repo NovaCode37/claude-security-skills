@@ -46,6 +46,21 @@ def test_tls_verify_false_flagged():
     assert "py.tls-verify-disabled" in ids(src)
 
 
+def test_ssl_tls_verification_disabled_flagged():
+    cases = [
+        "import ssl\nctx = ssl._create_unverified_context()",
+        "import ssl\nctx = ssl.create_default_context()\nctx.check_hostname = False",
+        "import ssl\nctx = ssl.create_default_context()\nctx.verify_mode = ssl.CERT_NONE",
+        "from ssl import CERT_NONE\nctx.verify_mode = CERT_NONE",
+        "import urllib.request\nimport ssl\n"
+        "urllib.request.urlopen(url, context=ssl._create_unverified_context(), timeout=5)",
+    ]
+    for src in cases:
+        assert "py.tls-verify-disabled" in ids(src), src
+    assert "py.tls-verify-disabled" not in ids(
+        "import ssl\nctx = ssl.create_default_context()")
+
+
 def test_hardcoded_secret_flagged():
     assert "py.hardcoded-secret" in ids("password = 'hunter2pass'")
 
