@@ -227,10 +227,13 @@ class SecurityVisitor(ast.NodeVisitor):
             target = _attr_chain(node.func)
         last = target.split(".")[-1] if target else ""
 
+        is_bare_request = isinstance(node.func, ast.Name) and node.func.id in self.requests_funcs
         if isinstance(node.func, ast.Attribute) and node.func.attr in ("extract", "extractall"):
             kind = self._archive_kind(node.func.value)
             if kind == "tar":
                 filt = _kw(node, "filter")
+                if isinstance(filt, ast.Constant) and filt.value is None:
+                    filt = None  # filter=None is the same as omitting it
                 unsafe = filt is None or (
                     isinstance(filt, ast.Constant) and filt.value == "fully_trusted")
                 if unsafe:
