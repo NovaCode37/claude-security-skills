@@ -426,3 +426,40 @@ def test_async_with_httpx_client_flagged_and_timeout_not_flagged():
         "        await c.get(url, timeout=5)\n"
     )
     assert "py.request-no-timeout" not in ids(safe_src)
+
+
+def test_tar_extractall_without_filter_flagged():
+    src = "import tarfile\ntf = tarfile.open(path)\ntf.extractall(dest)"
+    assert "py.archive-extraction" in ids(src)
+
+
+def test_tar_extractall_fully_trusted_flagged():
+    src = ("import tarfile\nwith tarfile.open(path) as tf:\n"
+           "    tf.extractall(dest, filter='fully_trusted')")
+    assert "py.archive-extraction" in ids(src)
+
+
+def test_tar_extractall_data_filter_not_flagged():
+    src = ("import tarfile\nwith tarfile.open(path) as tf:\n"
+           "    tf.extractall(dest, filter='data')")
+    assert "py.archive-extraction" not in ids(src)
+
+
+@pytest.mark.parametrize("method", ["extract", "extractall"])
+def test_tar_explicit_none_filter_flagged(method):
+    src = (f"import tarfile\nwith tarfile.open(path) as tf:\n"
+           f"    tf.{method}(dest, filter=None)")
+    assert "py.archive-extraction" in ids(src)
+
+
+@pytest.mark.parametrize("method", ["extract", "extractall"])
+def test_tar_data_filter_not_flagged_for_extract_variants(method):
+    src = (f"import tarfile\nwith tarfile.open(path) as tf:\n"
+           f"    tf.{method}(dest, filter='data')")
+    assert "py.archive-extraction" not in ids(src)
+
+
+def test_zip_extractall_flagged_medium():
+    src = "import zipfile\nzipfile.ZipFile(path).extractall(dest)"
+    issues = [i for i in analyzer.analyze_source(src) if i.rule_id == "py.archive-extraction"]
+    assert issues and issues[0].severity == "medium"
