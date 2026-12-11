@@ -343,7 +343,7 @@ def test_cli_no_manifest(tmp_path):
     assert checker.main([str(tmp_path)]) == 2
 
 
-@pytest.mark.parametrize("name", ["Cargo.toml", "poetry.lock", "README.md"])
+@pytest.mark.parametrize("name", ["Cargo.toml", "Pipfile.lock", "README.md"])
 @pytest.mark.parametrize("output_args", [[], ["--json"]])
 def test_cli_rejects_unsupported_manifest(tmp_path, capsys, name, output_args):
     manifest = tmp_path / name
@@ -434,20 +434,185 @@ def test_comment_mentioning_indirect_is_not_the_marker():
     assert not deps[0].indirect
 
 
-def test_osv_queries_indirect_go_dependencies_without_network(monkeypatch):
+def _fake_osv(monkeypatch, vulns_by_package, details):
+    """Patch urlopen with an OSV stand-in; returns the list of requests sent."""
     import urllib.request
     from unittest.mock import MagicMock
 
-    request = MagicMock()
-    request.return_value.__enter__.return_value.read.return_value = json.dumps({
-        "vulns": [{"id": "GO-TEST", "summary": "fixture advisory",
-                   "database_specific": {"severity": "HIGH"}}],
-    }).encode()
-    monkeypatch.setattr(urllib.request, "urlopen", request)
+    sent = []
+
+    def urlopen(req, timeout=None):
+        sent.append(req)
+        if req.full_url.endswith("/querybatch"):
+            queries = json.loads(req.data)["queries"]
+            body = {"results": [
+                {"vulns": [{"id": i} for i in vulns_by_package.get(q["package"]["name"], [])]}
+                for q in queries]}
+        else:
+            body = details[req.full_url.rsplit("/", 1)[1]]
+        resp = MagicMock()
+        resp.__enter__.return_value.read.return_value = json.dumps(body).encode()
+        return resp
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    return sent
+
+
+def test_osv_queries_indirect_go_dependencies_without_network(monkeypatch):
+    sent = _fake_osv(monkeypatch, {"golang.org/x/crypto": ["GO-TEST"]}, {
+        "GO-TEST": {"id": "GO-TEST", "summary": "fixture advisory",
+                    "database_specific": {"severity": "HIGH"}}})
     deps = checker.parse_go_mod("require golang.org/x/crypto v0.14.0 // indirect")
     findings = checker.check_online_osv(deps)
-    request.assert_called_once()
-    sent = json.loads(request.call_args.args[0].data)
-    assert sent == {"version": "v0.14.0", "package": {"name": "golang.org/x/crypto", "ecosystem": "Go"}}
+    assert json.loads(sent[0].data) == {"queries": [
+        {"version": "v0.14.0", "package": {"name": "golang.org/x/crypto", "ecosystem": "Go"}}]}
     assert findings[0].id == "GO-TEST" and findings[0].severity == "high"
     assert findings[0].summary.startswith("Indirect dependency:")
+
+
+def test_osv_batches_queries_and_fetches_each_advisory_once(monkeypatch):
+    deps = [checker.Dep("npm", f"pkg{i}", "1.0.0", "", True) for i in range(1500)]
+    sent = _fake_osv(monkeypatch, {"pkg1": ["GHSA-1"], "pkg1200": ["GHSA-1"]},
+                     {"GHSA-1": {"id": "GHSA-1", "summary": "shared"}})
+    findings = checker.check_online_osv(deps)
+    batches = [r for r in sent if r.full_url.endswith("/querybatch")]
+    details = [r for r in sent if "/vulns/" in r.full_url]
+    assert [len(json.loads(r.data)["queries"]) for r in batches] == [1000, 500]
+    assert len(details) == 1
+    assert sorted(f.package for f in findings) == ["pkg1", "pkg1200"]
+
+
+# --- lockfiles -------------------------------------------------------------
+
+LOCK_V3 = {
+    "name": "app", "lockfileVersion": 3,
+    "packages": {
+        "": {"name": "app", "dependencies": {"webpack": "^5.0.0"},
+             "devDependencies": {"lodash": "^4.17.21"}},
+        "node_modules/webpack": {"version": "5.0.0",
+                                 "dependencies": {"terser": "^5.0.0"}},
+        "node_modules/terser": {"version": "5.1.0",
+                                "dependencies": {"lodash": "^4.17.0"}},
+        # terser needs an older lodash than the hoisted one, so npm nests it.
+        "node_modules/terser/node_modules/lodash": {"version": "4.17.15"},
+        "node_modules/lodash": {"version": "4.17.21"},
+        "node_modules/@scope/pkg": {"version": "1.0.0"},
+        "packages/local": {"version": "0.0.1"},
+        "node_modules/local": {"resolved": "packages/local", "link": True},
+    },
+}
+
+
+def test_package_lock_v3_reports_transitive_path():
+    deps = checker.parse_package_lock(json.dumps(LOCK_V3))
+    by_key = {(d.name, d.version): d for d in deps}
+    assert by_key[("lodash", "4.17.15")].via == ["webpack", "terser"]
+    assert by_key[("lodash", "4.17.21")].via == []
+    assert by_key[("@scope/pkg", "1.0.0")].via == []
+    assert ("local", "0.0.1") not in by_key and all(d.pinned for d in deps)
+    findings = checker.check_offline(deps)
+    assert len(findings) == 1
+    f = findings[0]
+    assert (f.package, f.version, f.via) == ("lodash", "4.17.15", ["webpack", "terser"])
+    assert "pulled in by webpack > terser" in f.summary
+
+
+def test_package_lock_v1_uses_manifest_for_direct_deps():
+    lock = {"lockfileVersion": 1, "dependencies": {
+        "webpack": {"version": "5.0.0", "requires": {"minimist": "^1.0.0"}},
+        "minimist": {"version": "1.2.0"},
+        "axios": {"version": "0.21.1", "requires": {"minimist": "^1.0.0"}},
+    }}
+    manifest = json.dumps({"dependencies": {"webpack": "^5", "axios": "^0.21"}})
+    deps = {d.name: d for d in checker.parse_package_lock(json.dumps(lock), manifest)}
+    assert deps["minimist"].via == ["webpack"]
+    assert deps["axios"].via == [] and not deps["axios"].indirect
+
+
+def test_package_lock_invalid_returns_empty():
+    assert checker.parse_package_lock("not json") == []
+    assert checker.parse_package_lock("[]") == []
+
+
+POETRY_LOCK = """\
+# This file is automatically @generated by Poetry and should not be changed by hand.
+
+[[package]]
+name = "requests"
+version = "2.19.0"
+description = "Python HTTP for Humans."
+optional = false
+python-versions = "*"
+files = [
+    {file = "requests-2.19.0.tar.gz", hash = "sha256:abc"},
+]
+
+[package.dependencies]
+urllib3 = ">=1.21.1,<1.24"
+"Typing_Extensions" = {version = ">=4", markers = "python_version < \\"3.8\\""}
+
+[package.extras]
+socks = ["PySocks (>=1.5.6,!=1.5.7)"]
+
+[[package]]
+name = "urllib3"
+version = "1.23"
+description = "name = fake"
+optional = false
+python-versions = "*"
+files = []
+
+[[package]]
+name = "typing-extensions"
+version = "4.0.0"
+description = ""
+optional = false
+python-versions = ">=3.6"
+files = []
+
+[metadata]
+lock-version = "2.0"
+python-versions = "^3.9"
+content-hash = "abc"
+"""
+
+
+def test_poetry_lock_parsed_without_tomllib():
+    deps = {d.name: d for d in checker.parse_poetry_lock(POETRY_LOCK)}
+    assert {n: d.version for n, d in deps.items()} == {
+        "requests": "2.19.0", "urllib3": "1.23", "typing-extensions": "4.0.0"}
+    assert deps["urllib3"].via == ["requests"]
+    assert deps["typing-extensions"].via == ["requests"]
+    findings = checker.check_offline(list(deps.values()))
+    assert {(f.package, tuple(f.via)) for f in findings} == {
+        ("requests", ()), ("urllib3", ("requests",))}
+
+
+@requires_tomllib
+def test_poetry_lock_direct_deps_come_from_pyproject():
+    pyproject = '[tool.poetry.dependencies]\npython = "^3.9"\nrequests = "*"\nurllib3 = "*"\n'
+    deps = {d.name: d for d in checker.parse_poetry_lock(POETRY_LOCK, pyproject)}
+    assert deps["urllib3"].via == []
+
+
+def test_lockfile_wins_over_manifest(tmp_path):
+    (tmp_path / "package.json").write_text(json.dumps(
+        {"dependencies": {"webpack": "^5.0.0"}, "devDependencies": {"lodash": "^4.17.0"}}))
+    (tmp_path / "package-lock.json").write_text(json.dumps(LOCK_V3))
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "x"\ndependencies = ["requests==2.19.0"]\n')
+    (tmp_path / "poetry.lock").write_text(POETRY_LOCK)
+    result = checker.run(str(tmp_path))
+    assert sorted(os.path.basename(f) for f in result["files"]) == [
+        "package-lock.json", "poetry.lock"]
+    found = [(v["package"], v["version"]) for v in result["vulnerabilities"]]
+    assert sorted(found) == [("lodash", "4.17.15"), ("requests", "2.19.0"),
+                             ("urllib3", "1.23")]
+    assert result["unpinned"] == []
+
+
+def test_cli_accepts_lockfile_path(tmp_path, capsys):
+    lock = tmp_path / "package-lock.json"
+    lock.write_text(json.dumps(LOCK_V3))
+    assert checker.main([str(lock)]) == 1
+    assert "webpack > terser" in capsys.readouterr().out

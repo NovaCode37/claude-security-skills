@@ -5,7 +5,7 @@ import json
 import os
 import re
 import sys
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field
 
 SEV_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 
@@ -56,6 +56,7 @@ class Finding:
     id: str
     severity: str
     summary: str
+    via: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -120,6 +121,7 @@ class Dep:
     raw: str
     pinned: bool
     indirect: bool = False
+    via: list[str] = field(default_factory=list)
 
 def _parse_dependency_token(text: str) -> tuple[str | None, str | None, bool] | None:
     token = text.split(";", 1)[0].strip()
@@ -260,7 +262,166 @@ def parse_go_mod(text: str) -> list[Dep]:
 
     return deps
 
+def _lock_deps(ecosystem: str, nodes: dict[str, tuple[str, str]],
+               edges: dict[str, list[str]], declared: list[str]) -> list[Dep]:
+    """Turn a resolved lockfile graph into Deps, each with the chain that pulls
+    it in. nodes maps id -> (name, version); edges maps id -> child ids.
+    Roots are the declared direct dependencies plus anything nothing depends
+    on, so a lockfile without its manifest still gets sensible chains."""
+    required = {child for kids in edges.values() for child in kids}
+    roots = declared + [n for n in nodes if n not in required]
+    via: dict[str, list[str]] = {}
+    queue: list[str] = []
+    for root in roots:
+        if root in nodes and root not in via:
+            via[root] = []
+            queue.append(root)
+    for node in queue:  # breadth first: the shortest chain wins
+        for child in edges.get(node, ()):
+            if child in nodes and child not in via:
+                via[child] = via[node] + [nodes[node][0]]
+                queue.append(child)
+    deps: list[Dep] = []
+    seen: set[tuple[str, str]] = set()
+    for node in sorted(nodes, key=lambda n: len(via.get(n, []))):
+        name, version = nodes[node]
+        if (name, version) in seen:
+            continue  # same package installed at several paths
+        seen.add((name, version))
+        chain = via.get(node, [])
+        deps.append(Dep(ecosystem, name, version, f"{name}@{version}", True,
+                        indirect=bool(chain), via=chain))
+    return deps
+
+
+def _npm_resolve(packages: dict, key: str, name: str) -> str | None:
+    # Node resolution: nearest node_modules/<name> walking up from key.
+    base = key
+    while True:
+        candidate = (base + "/" if base else "") + "node_modules/" + name
+        if candidate in packages:
+            return candidate
+        if not base:
+            return None
+        cut = base.rfind("/node_modules/")
+        base = base[:cut] if cut >= 0 else ""
+
+
+def parse_package_lock(text: str, manifest_text: str | None = None) -> list[Dep]:
+    """package-lock.json v1 (nested "dependencies") and v2/v3 ("packages")."""
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(data, dict):
+        return []
+    packages = data.get("packages")
+    if not isinstance(packages, dict):
+        # v1: flatten the nested tree into v2-style install paths.
+        packages = {}
+
+        def walk(tree: dict, prefix: str) -> None:
+            for name, entry in (tree or {}).items():
+                if not isinstance(entry, dict):
+                    continue
+                key = f"{prefix}node_modules/{name}"
+                packages[key] = {"version": entry.get("version"),
+                                 "dependencies": entry.get("requires") or {}}
+                walk(entry.get("dependencies"), key + "/")
+
+        walk(data.get("dependencies"), "")
+        root: dict = {}
+        if manifest_text:
+            try:
+                root = json.loads(manifest_text)
+            except json.JSONDecodeError:
+                pass
+        packages[""] = root if isinstance(root, dict) else {}
+
+    sections = ("dependencies", "devDependencies", "optionalDependencies",
+                "peerDependencies")
+    nodes: dict[str, tuple[str, str]] = {}
+    edges: dict[str, list[str]] = {}
+    for key, entry in packages.items():
+        if not isinstance(entry, dict):
+            continue
+        kids = [_npm_resolve(packages, key, dep) for s in sections
+                for dep in (entry.get(s) or {})]
+        edges[key] = [k for k in kids if k]
+        version = str(entry.get("version") or "")
+        # Only installed packages with a real version: skips the root, workspace
+        # links and git/file specs.
+        if "node_modules/" in key and re.match(r"\d", version):
+            name = entry.get("name") or key.rsplit("node_modules/", 1)[1]
+            nodes[key] = (name.lower(), version)
+    declared = edges.pop("", [])
+    return _lock_deps("npm", nodes, edges, declared)
+
+
+def _pep503(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _pyproject_names(text: str) -> list[str]:
+    """Direct dependency names declared in pyproject.toml (PEP 621 or Poetry)."""
+    try:
+        import tomllib
+        data = tomllib.loads(text)
+    except Exception:
+        # Python < 3.11 or bad TOML: _lock_deps falls back to unrequired roots.
+        return []
+    names = [p[0] for d in (data.get("project") or {}).get("dependencies") or []
+             if isinstance(d, str) and (p := _parse_dependency_token(d))]
+    poetry = (data.get("tool") or {}).get("poetry") or {}
+    tables = [poetry.get("dependencies"), poetry.get("dev-dependencies")]
+    tables += [g.get("dependencies") for g in (poetry.get("group") or {}).values()
+               if isinstance(g, dict)]
+    for table in tables:
+        if isinstance(table, dict):
+            names.extend(table)
+    return [_pep503(n) for n in names if n.lower() != "python"]
+
+
+def parse_poetry_lock(text: str, manifest_text: str | None = None) -> list[Dep]:
+    """Read the subset of TOML that poetry.lock uses, so this works on Python
+    3.9 and 3.10 without tomllib: [[package]] tables with name/version, and
+    their [package.dependencies] keys. Everything else is skipped."""
+    nodes: dict[str, tuple[str, str]] = {}
+    edges: dict[str, list[str]] = {}
+    current: dict | None = None
+    section = ""
+    packages: list[dict] = []
+    for line in text.splitlines():
+        line = line.strip()
+        header = re.match(r"^\[\[?\s*([A-Za-z0-9_.\-]+)\s*\]\]?$", line)
+        if header:
+            section = header.group(1)
+            if line.startswith("[[") and section == "package":
+                current = {"name": "", "version": "", "deps": []}
+                packages.append(current)
+            continue
+        entry = re.match(r'^"?([A-Za-z0-9_.\-]+)"?\s*=\s*(.*)$', line)
+        if not entry or current is None:
+            continue
+        key, value = entry.group(1), entry.group(2)
+        if section == "package" and key in ("name", "version"):
+            current[key] = value.strip().strip('"\'')
+        elif section == "package.dependencies":
+            current["deps"].append(_pep503(key))
+    for pkg in packages:
+        if pkg["name"] and pkg["version"]:
+            name = _pep503(pkg["name"])
+            nodes[name] = (name, pkg["version"])
+            edges[name] = pkg["deps"]
+    declared = _pyproject_names(manifest_text) if manifest_text else []
+    return _lock_deps("pypi", nodes, edges, declared)
+
+
 def _dependency_summary(dep: Dep, summary: str) -> str:
+    if dep.via:
+        chain = " > ".join(dep.via)
+        return (f"Transitive dependency, pulled in by {chain}: {summary} Upgrade "
+                f"{dep.via[0]}, or override the version of {dep.name}.")
     if dep.indirect:
         return (f"Indirect dependency: {summary} Upgrade the direct dependency that "
                 "requires it, or add an explicit require to override its version.")
@@ -276,35 +437,63 @@ def check_offline(deps: list[Dep]) -> list[Finding]:
         for spec, cve, sev, summary in eco_db.get(dep.name, []):
             if version_matches(dep.version, spec):
                 findings.append(Finding(dep.ecosystem, dep.name, dep.version,
-                                        cve, sev, _dependency_summary(dep, summary)))
+                                        cve, sev, _dependency_summary(dep, summary),
+                                        list(dep.via)))
     findings.sort(key=lambda f: SEV_RANK.get(f.severity, 9))
     return findings
 
+OSV_API = "https://api.osv.dev/v1"
+OSV_BATCH = 1000  # querybatch accepts at most 1000 queries per request
+
+
 def check_online_osv(deps: list[Dep], timeout: float = 10.0) -> list[Finding]:
+    """One /querybatch call per 1000 packages, then one /vulns/<id> call per
+    distinct advisory (the batch answer carries ids only), fetched in parallel."""
     import urllib.request
+    from concurrent.futures import ThreadPoolExecutor
+
+    def fetch(url: str, body: dict | None = None) -> dict:
+        req = urllib.request.Request(
+            url, data=json.dumps(body).encode() if body is not None else None,
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read())
 
     eco_map = {"pypi": "PyPI", "npm": "npm", "go": "Go"}
-    findings: list[Finding] = []
-    for dep in deps:
-        if not dep.version:
-            continue
-        body = json.dumps({
-            "version": dep.version,
-            "package": {"name": dep.name, "ecosystem": eco_map[dep.ecosystem]},
-        }).encode()
-        req = urllib.request.Request(
-            "https://api.osv.dev/v1/query", data=body,
-            headers={"Content-Type": "application/json"})
+    deps = [d for d in deps if d.version]
+    hits: list[tuple[Dep, str]] = []
+    for start in range(0, len(deps), OSV_BATCH):
+        chunk = deps[start:start + OSV_BATCH]
+        queries = [{"version": d.version,
+                    "package": {"name": d.name, "ecosystem": eco_map[d.ecosystem]}}
+                   for d in chunk]
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                data = json.loads(resp.read())
+            results = fetch(f"{OSV_API}/querybatch", {"queries": queries}).get("results") or []
         except Exception:
             continue
-        for vuln in data.get("vulns", []):
-            sev = _osv_severity(vuln)
-            findings.append(Finding(dep.ecosystem, dep.name, dep.version,
-                                    vuln.get("id", "OSV"), sev,
-                                    _dependency_summary(dep, (vuln.get("summary") or "")[:200])))
+        # ponytail: ignores next_page_token, only hit by a package with >1000 advisories.
+        for dep, result in zip(chunk, results):
+            for vuln in (result or {}).get("vulns") or []:
+                if vuln.get("id"):
+                    hits.append((dep, vuln["id"]))
+
+    def detail(vuln_id: str) -> dict:
+        try:
+            return fetch(f"{OSV_API}/vulns/{vuln_id}")
+        except Exception:
+            return {"id": vuln_id}
+
+    ids = sorted({vuln_id for _, vuln_id in hits})
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        details = dict(zip(ids, pool.map(detail, ids)))
+
+    findings: list[Finding] = []
+    for dep, vuln_id in hits:
+        vuln = details[vuln_id]
+        findings.append(Finding(dep.ecosystem, dep.name, dep.version, vuln_id,
+                                _osv_severity(vuln),
+                                _dependency_summary(dep, (vuln.get("summary") or "")[:200]),
+                                list(dep.via)))
     findings.sort(key=lambda f: SEV_RANK.get(f.severity, 9))
     return findings
 
@@ -330,15 +519,31 @@ def filter_by_severity(findings: list[Finding],
     threshold = SEV_RANK.get(min_severity, SEV_RANK["info"])
     return [f for f in findings if SEV_RANK.get(f.severity, 3) <= threshold]
 
+SUPPORTED = ("requirements.txt, pyproject.toml, package.json, go.mod, "
+             "package-lock.json, poetry.lock")
+# Lockfile -> the manifest it resolves. The lockfile wins: it says what is
+# installed, the manifest only what was asked for.
+LOCKFILES = {"package-lock.json": "package.json", "poetry.lock": "pyproject.toml"}
+
+
+def _read(path: str) -> str:
+    with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+        return fh.read()
+
+
 def parse_file(path: str) -> list[Dep]:
     base = os.path.basename(path).lower()
-    if base not in ("package.json", "pyproject.toml", "go.mod") and not (
+    if base not in ("package.json", "pyproject.toml", "go.mod", *LOCKFILES) and not (
             base.endswith(".txt") or "requirements" in base):
         raise ValueError(
-            f"unsupported dependency manifest: {path}. Supported: "
-            "requirements.txt, pyproject.toml, package.json, go.mod")
-    with open(path, "r", encoding="utf-8", errors="ignore") as fh:
-        text = fh.read()
+            f"unsupported dependency manifest: {path}. Supported: {SUPPORTED}")
+    text = _read(path)
+    if base in LOCKFILES:
+        # The sibling manifest only names the direct dependencies.
+        manifest = os.path.join(os.path.dirname(path), LOCKFILES[base])
+        manifest_text = _read(manifest) if os.path.isfile(manifest) else None
+        parse = parse_package_lock if base == "package-lock.json" else parse_poetry_lock
+        return parse(text, manifest_text)
     if base == "package.json":
         return parse_package_json(text)
     if base == "pyproject.toml":
@@ -350,12 +555,12 @@ def parse_file(path: str) -> list[Dep]:
 def discover(path: str) -> list[str]:
     if os.path.isfile(path):
         return [path]
-    found = []
-    for name in ("requirements.txt", "package.json", "pyproject.toml", "go.mod"):
-        candidate = os.path.join(path, name)
-        if os.path.isfile(candidate):
-            found.append(candidate)
-    return found
+    names = ["requirements.txt", "package.json", "pyproject.toml", "go.mod", *LOCKFILES]
+    for lock, manifest in LOCKFILES.items():
+        if os.path.isfile(os.path.join(path, lock)):
+            names.remove(manifest)
+    return [os.path.join(path, n) for n in names
+            if os.path.isfile(os.path.join(path, n))]
 
 def run(path: str, online: bool = False, show_unpinned: bool = True,
         min_severity: str = "info") -> dict:
@@ -380,8 +585,7 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
         prog="dependency-check",
         description="Check dependencies for known vulns and risky pinning.")
-    p.add_argument("path", help="requirements.txt, pyproject.toml, package.json, "
-                   "go.mod, or a directory")
+    p.add_argument("path", help=f"{SUPPORTED}, or a directory")
     p.add_argument("--online", action="store_true",
                    help="also query the OSV.dev advisory API (network)")
     p.add_argument("--no-unpinned", action="store_true",
@@ -405,7 +609,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if not result["files"]:
-        print("error: no requirements.txt, pyproject.toml, package.json or go.mod found.",
+        print(f"error: no dependency file found. Supported: {SUPPORTED}",
               file=sys.stderr)
         return 2
 
