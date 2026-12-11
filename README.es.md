@@ -29,10 +29,10 @@ $ python skills/secret-scanner/engine.py .
 Summary: critical=1, high=1
 ```
 
-**Corregido en 1.4.1:** dependency-check rechaza los manifiestos no compatibles
-en vez de inventar dependencias. La GitHub Action informa de un error cuando
-un motor devuelve JSON no válido, en lugar de tratarlo como un análisis sin
-hallazgos. Detalles en el [changelog](CHANGELOG.md).
+**Nuevo en 1.5.0:** comprobaciones de extracción de archivos, TLS y cabeceras JWT;
+SARIF para Dockerfile, exclusiones de rutas y filtrado por severidad. Se corrigen la
+detección de llamadas HTTP sin timeout y la puntuación de resistencia a prompt injection.
+Detalles en el [changelog](CHANGELOG.md).
 
 ## Las habilidades
 

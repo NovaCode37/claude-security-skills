@@ -28,10 +28,9 @@ $ python skills/secret-scanner/engine.py .
 Summary: critical=1, high=1
 ```
 
-**Fixed in 1.4.1:** dependency-check rejects unsupported manifests instead of
-reporting fake dependencies. The GitHub Action reports an error when an engine
-returns invalid JSON instead of treating it as a clean scan. Details in the
-[changelog](CHANGELOG.md).
+**New in 1.5.0:** archive-extraction, TLS and JWT header checks; Dockerfile SARIF;
+path exclusions and severity filtering. HTTP timeout detection and prompt-injection
+resilience scoring are fixed. See the [changelog](CHANGELOG.md).
 
 ## The skills
 
@@ -151,11 +150,11 @@ jobs:
 Outputs are `findings`, the total count, and `sarif-dir`. A finding fails
 the step, the same contract as the engines; if you want the run to carry
 on, set `continue-on-error` on the step rather than expecting the action to
-swallow it. `secret-scanner` and `sast-lite` produce SARIF today. The
+swallow it. `secret-scanner`, `sast-lite` and `dockerfile-scan` produce SARIF. The
 SARIF from `secret-scanner` never contains the secret or the line it sits
 on, only the file, line and column, because the file is uploaded to GitHub.
 
-Pin `@v1` to follow compatible releases, or a full tag such as `@v1.4.1`
+Pin `@v1` to follow compatible releases, or a full tag such as `@v1.5.0`
 or a commit SHA to stay put.
 
 Without the action, the engines are the same files Claude runs, so a

@@ -6,6 +6,27 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.5.0] — 2026-12-11
+
+### Added
+- **`sast-lite` detects unsafe archive extraction.** The new `py.archive-extraction` rule reports tar extraction without a filter, with `filter=None`, or with `filter="fully_trusted"` at high severity. It also reports ZIP extraction at medium severity. Explicit `data` and `tar` filters are not reported (#61, #88).
+- **`sast-lite` detects TLS verification disabled through `ssl`.** Checks cover unverified contexts, `CERT_NONE` and disabled hostname checking (#62, #87).
+- **`jwt-inspector` checks untrusted key references.** Findings cover `jku`, `x5u` and path-like `kid` header values (#38, #79).
+- **Dockerfile SARIF output.** `dockerfile-scan --sarif` emits SARIF 2.1.0, and the GitHub Action includes its report when that engine is selected (#63, #85).
+- **Path exclusions.** `secret-scanner` and `sast-lite` accept repeatable `--exclude` patterns; the GitHub Action exposes an `exclude` input. Excluded directories are pruned and explicit file roots are normalized (#70, #83).
+- **Severity filtering.** `secret-scanner` and `dockerfile-scan` accept `--min-severity`; their reports and exit codes reflect the filtered findings (#65, #84).
+
+### Fixed
+- **More HTTP calls without a timeout are detected.** `sast-lite` now covers `requests` functions imported directly and sessions bound by `with` statements (#72, #80).
+- **Prompt-injection backend errors no longer inflate resilience.** Failed requests are excluded from the resilience score instead of counting as blocked attacks (#81, #86).
+
+### Upgrade notes
+- `prompt-injection-tester` returns `resilience_score: null` when no tests complete and exits with code 2 for backend errors when there are no vulnerability findings. Consumers of the JSON score must handle null.
+- New rules can report findings in code that previously passed. Review these findings when updating the GitHub Action or pre-commit revision.
+- Python 3.9+ and the standard-library-only runtime are unchanged.
+
+---
+
 ## [1.4.1] — 2026-12-05
 
 ### Fixed
